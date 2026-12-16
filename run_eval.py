@@ -4,8 +4,10 @@
   python run_eval.py push-dataset     # upload it to LangSmith
   python run_eval.py generate         # run the RAG app on every question, save outputs
   python run_eval.py generate --limit 5   # try 5 questions first
+  python run_eval.py langsmith --limit 3  # score 3 saved outputs (cheap trial)
+  python run_eval.py langsmith            # score all, as experiment "rag-v1-..."
 
-Coming in the next steps:  langsmith | deepeval | ragas | report
+Coming in the next steps:  deepeval | ragas | report
 """
 
 import argparse
@@ -42,6 +44,12 @@ def cmd_generate(args):
     generate_outputs(examples)
 
 
+def cmd_langsmith(args):
+    from evals.langsmith_eval import run_langsmith_eval
+
+    run_langsmith_eval(experiment_prefix=args.prefix, limit=args.limit)
+
+
 def main():
     parser = argparse.ArgumentParser(description="RAG evaluation framework")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -50,6 +58,10 @@ def main():
     gen = sub.add_parser("generate")
     gen.add_argument("--limit", type=int, default=0, help="only the first N questions")
     gen.set_defaults(func=cmd_generate)
+    ls = sub.add_parser("langsmith", help="score saved outputs with LangSmith evaluators")
+    ls.add_argument("--prefix", default="rag-v1", help="experiment name prefix in LangSmith")
+    ls.add_argument("--limit", type=int, default=0, help="only the first N examples")
+    ls.set_defaults(func=cmd_langsmith)
     args = parser.parse_args()
     args.func(args)
 
