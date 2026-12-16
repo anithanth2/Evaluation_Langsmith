@@ -6,8 +6,10 @@
   python run_eval.py generate --limit 5   # try 5 questions first
   python run_eval.py langsmith --limit 3  # score 3 saved outputs (cheap trial)
   python run_eval.py langsmith            # score all, as experiment "rag-v1-..."
+  python run_eval.py deepeval --limit 3   # DeepEval on 3 saved outputs (cheap trial)
+  python run_eval.py deepeval             # DeepEval on all
 
-Coming in the next steps:  deepeval | ragas | report
+Coming in the next steps:  ragas | report
 """
 
 import argparse
@@ -50,6 +52,12 @@ def cmd_langsmith(args):
     run_langsmith_eval(experiment_prefix=args.prefix, limit=args.limit)
 
 
+def cmd_deepeval(args):
+    from evals.deepeval_eval import run_deepeval
+
+    run_deepeval(limit=args.limit)
+
+
 def main():
     parser = argparse.ArgumentParser(description="RAG evaluation framework")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -62,6 +70,9 @@ def main():
     ls.add_argument("--prefix", default="rag-v1", help="experiment name prefix in LangSmith")
     ls.add_argument("--limit", type=int, default=0, help="only the first N examples")
     ls.set_defaults(func=cmd_langsmith)
+    de = sub.add_parser("deepeval", help="score saved outputs with DeepEval metrics")
+    de.add_argument("--limit", type=int, default=0, help="only the first N outputs")
+    de.set_defaults(func=cmd_deepeval)
     args = parser.parse_args()
     args.func(args)
 

@@ -11,3 +11,5 @@ pyarrow
 beautifulsoup4
 lxml
 tiktoken
+deepeval>=4.3
+pytest
