@@ -1,0 +1,13 @@
+anthropic
+langsmith
+python-dotenv
+langchain-community
+langchain-text-splitters
+langchain-huggingface
+sentence-transformers
+scikit-learn
+pandas
+pyarrow
+beautifulsoup4
+lxml
+tiktoken
