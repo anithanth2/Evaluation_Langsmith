@@ -1,0 +1,24 @@
+# Local Postgres for the support agent.
+#   Start:  docker compose up -d
+#   Stop:   docker compose down        (add -v to also delete the data)
+# Then load the seed data:  python -m apps.agent.db reset
+services:
+  postgres:
+    image: postgres:16
+    container_name: support-agent-db
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: agent
+      POSTGRES_DB: support
+    ports:
+      - "5433:5432"   # host port 5433, so it doesn't clash with a Postgres already on 5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d support"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:

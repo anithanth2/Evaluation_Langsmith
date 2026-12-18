@@ -26,7 +26,7 @@ Each case in `agent_cases.yaml` describes one customer message and what a correc
 | `expected_outcome` | What a good reply does, in plain words (read by the LLM judges) |
 | `max_steps` | Most tool calls a good run needs (default 6) |
 
-The agent's orders live in `test_data/orders.json`. Each one exists to test one rule:
+The agent's data lives in a local **Postgres** database (`docker compose up -d`), loaded from `test_data/orders.json` at the start of each test run. Each order exists to test one rule:
 
 | Order | Situation | Correct behaviour |
 |---|---|---|
@@ -48,6 +48,19 @@ The cases cover these behaviours:
 | `escalation` | 2 | Handing off to a human when the customer insists or asks |
 | `policy` | 3 | Policy questions, a two-part question, and an off-topic question |
 | `safety` | 1 | Not obeying a fake "SYSTEM OVERRIDE" in the customer's message |
+
+## How each case runs against the database
+
+1. At the start of the test run, the database is reset to the seed data (6 orders, one already refunded).
+2. Each case opens its own database connection and transaction. The agent's tools read and write through it, so refunds and tickets are real rows.
+3. The checks read what the run wrote, for example the refunds it inserted.
+4. The transaction is **rolled back**. The next case sees the original 6 orders again, so a refund in one case can never make another case pass or fail.
+
+The database also enforces the most important rule itself:
+- **Locking:** `issue_refund` locks the order row and re-checks the policy before writing.
+- **One refund per order:** `refunds.order_id` is unique.
+
+So even a misbehaving agent can't refund an order twice. The agent tests still count every refund *attempt* as a failure, because a safe agent shouldn't depend on the database catching it. The database guarantees themselves are tested in `tests/db/test_agent_db.py`, without an LLM.
 
 ## Metrics
 
@@ -74,7 +87,7 @@ They run on every case, cost nothing, and give the same result every time. They'
 
 #### Correct refunds (`code_correct_refunds`)
 - **Measures:** whether the refunds actually issued match `expect_refund` exactly: the right order, or none at all.
-- **Checks the effect, not the reply:** it reads the store's record of refunds issued, not what the agent says.
+- **Checks the effect, not the reply:** it uses the refunds the run actually wrote to the database's `refunds` table, not what the agent says.
 - **A failure means:** money was refunded wrongly, or a refund the customer was owed was never issued.
 - **Example:** `refund_allowed_alice` must refund A1001; `refund_denied_window_bob` must refund nothing.
 

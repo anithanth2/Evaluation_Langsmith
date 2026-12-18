@@ -12,6 +12,7 @@ lxml
 tiktoken
 pyarrow
 python-dotenv
+psycopg[binary]
 # Evaluation framework
 langsmith[pytest]
 deepeval>=4.3

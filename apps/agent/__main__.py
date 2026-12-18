@@ -1,6 +1,8 @@
 """Talk to the support agent:  python -m apps.agent "Where is my order A1003? carol@example.com"
 
 Shows every tool the agent called (its trajectory), its reply, and any refunds or tickets.
+Like the real app, it COMMITS its changes: a refund here stays in the database.
+Put the seed data back with:  python -m apps.agent.db reset
 """
 
 import os
@@ -11,6 +13,12 @@ from dotenv import load_dotenv
 load_dotenv()
 # Agent traces go to their own LangSmith project, separate from the RAG app's.
 os.environ["LANGSMITH_PROJECT"] = os.getenv("AGENT_LANGSMITH_PROJECT", "support-agent")
+
+from apps.agent import db  # noqa: E402
+
+if not db.is_available():
+    sys.exit(f"Can't reach Postgres at {db.DATABASE_URL}.\n"
+             "Start it with:  docker compose up -d   then:  python -m apps.agent.db reset")
 
 from apps.agent.support_agent import run_agent  # noqa: E402
 

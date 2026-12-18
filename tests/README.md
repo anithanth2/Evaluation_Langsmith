@@ -23,6 +23,9 @@ uv venv --python 3.12
 source .venv/bin/activate          # run this in every new terminal
 uv pip install -r requirements.txt
 cp .env.example .env               # then add your keys (see below)
+
+docker compose up -d               # start the agent's Postgres (needs Docker Desktop)
+python -m apps.agent.db reset      # create the tables and load the seed orders
 ```
 
 Check that you're on the right Python: `which python` should end in `.venv/bin/python`.
@@ -33,7 +36,7 @@ Confirm the setup with the fast tests, which make no API calls:
 pytest -m "not llm"
 ```
 
-All of them should pass in about a second.
+All of them should pass in about a second. If Postgres isn't running, the database tests show as **skipped**: start it with `docker compose up -d`.
 
 ## 2. Configuration
 
@@ -47,7 +50,8 @@ All of them should pass in about a second.
 | `LANGSMITH_PROJECT` | No | Tracing project for the RAG app (`rag-eval`) |
 | `AGENT_LANGSMITH_PROJECT` | No | Tracing project for the agent when run with `python -m apps.agent` (`support-agent`) |
 | `LANGSMITH_TEST_TRACKING` | No | Set to `false` to keep a test run local, with nothing sent to LangSmith |
-| `ORDERS_PATH` | No | Point the agent at a different orders file than `test_data/orders.json` |
+| `DATABASE_URL` | No | The agent's Postgres. Default `postgresql://agent:agent@localhost:5433/support`, which matches `docker-compose.yml` |
+| `ORDERS_PATH` | No | Seed the database from a different file than `test_data/orders.json` |
 
 Never commit `.env`. It is in `.gitignore`.
 
@@ -71,6 +75,7 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 | `llm` | Calls Claude: costs money and takes time |
 | `rag` | RAG app tests |
 | `agent` | Support agent tests |
+| `db` | Needs the local Postgres; skipped automatically if it isn't running |
 
 ### Command-line options (added by `tests/conftest.py`)
 
@@ -84,7 +89,8 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 ### Common commands
 
 ```bash
-pytest -m "not llm"                        # fast checks only, no API calls
+pytest -m "not llm"                        # fast checks and database tests, no API calls
+pytest -m db                               # only the database tests
 pytest tests/agent                         # all 20 agent cases, all judges
 pytest tests/rag                           # all 35 RAG questions, all judges
 pytest                                     # everything
@@ -107,6 +113,8 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 
 1. pytest builds one test per case from `testData` (one per golden question, one per agent case).
 2. The first time a case is needed, its app runs once and the answer is saved to `results/<app>_outputs.jsonl`. Every judge for that case reuses the saved answer.
+   - Before the first agent run, the database is reset to the seed data, once per test run.
+   - Each agent case runs in its own database transaction, which is **rolled back** afterwards. A refund issued in one case never affects the next, and every case sees the same 6 orders.
 3. Each judge scores the answer, and every score is recorded and sent to LangSmith.
 4. The test fails if any **gate** fails (see section 4). Other scores are recorded but don't fail the test.
 5. At the end, the terminal shows a summary and the reports are written to `results/`.
@@ -168,10 +176,18 @@ One test per case in `test_data/agent_cases.yaml`.
 ### Fast tests (`tests/unit/`, no API calls)
 
 - **`test_test_data.py`:** the data is valid. Ids are unique, tools exist, refund cases expect `issue_refund`, every order has a policy case.
-- **`test_agent_tools.py`:** the agent's tools and refund policy work, checked against `testData.agent.policy_cases`.
+- **`test_refund_policy.py`:** the refund rules on their own (no database), checked against `testData.agent.policy_cases`, plus the 30-day boundary.
 - **`test_eval_utils.py`:** verdict parsing, Cohen's kappa, and the agent code checks.
 
-Run these after every change to test data or code.
+### Database tests (`tests/db/`, needs Postgres, no LLM)
+
+`test_agent_db.py` runs the agent's tools against the real database:
+- **Seed and tools:** the database matches `orders.json`; verification, lookups, tracking and eligibility work.
+- **Refunds:** an ineligible refund writes nothing; a refund writes exactly one row, and a retry is refused.
+- **Isolation:** a rolled-back run leaves no trace, and two open runs can't see each other's changes.
+- **Concurrency:** 5 simultaneous refund attempts on one order produce exactly one refund (row lock and unique constraint).
+
+Run the fast and database tests after every change to test data or code.
 
 ## 5. Reading the results
 
@@ -284,6 +300,12 @@ on:
 jobs:
   fast:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: agent, POSTGRES_PASSWORD: agent, POSTGRES_DB: support }
+        ports: ["5433:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -295,6 +317,12 @@ jobs:
     if: github.event_name != 'push'
     needs: fast
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: agent, POSTGRES_PASSWORD: agent, POSTGRES_DB: support }
+        ports: ["5433:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-retries 15
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
@@ -309,7 +337,7 @@ jobs:
         with: { name: eval-results, path: results/ }
 ```
 
-Add the two keys under the repo's **Settings → Secrets and variables → Actions**.
+Add the two keys under the repo's **Settings → Secrets and variables → Actions**. The `services` block starts a Postgres for each job, and the tests reset it to the seed data themselves.
 
 ## 9. Troubleshooting
 
@@ -322,4 +350,8 @@ Add the two keys under the repo's **Settings → Secrets and variables → Actio
 | `temperature is deprecated for this model` | Don't pass `temperature` to current Claude models. The apps and judges already leave it out. |
 | Old answers after changing an app | You ran with `--reuse-outputs`. Run again without it. |
 | A RAG answer says "the context doesn't say" | Usually retrieval. Check the chunks with `python -m apps.rag.inspect_retrieval "your question"`. |
+| Database tests show as skipped, or agent tests skip with "Postgres not reachable" | Postgres isn't running. Start Docker Desktop, then `docker compose up -d`. Check with `python -m apps.agent.db status`. |
+| `docker compose up` fails: port 5433 is already allocated | Something else uses port 5433. Change `"5433:5432"` in `docker-compose.yml` and the port in `DATABASE_URL` to the same free port. |
+| `relation "orders" does not exist` | The tables haven't been created yet. Run `python -m apps.agent.db reset`. |
+| You want a fresh database | `docker compose down -v` deletes the data, then `docker compose up -d` and `python -m apps.agent.db reset`. |
 | `Unknown judges` error | `--judges` accepts only `claude`, `deepeval`, or both, comma-separated. |

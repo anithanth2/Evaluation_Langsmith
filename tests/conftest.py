@@ -4,7 +4,9 @@ Fixtures:
   testData       all test data (from test_data/), e.g. testData.agent.orders
   judges         which judges to run, from --judges (default: claude,deepeval)
   rag_outputs    runs the RAG app once per case and caches the answer
-  agent_outputs  runs the agent once per case and caches the result
+  agent_outputs  runs the agent once per case (each in its own rolled-back transaction) and caches the result
+  agent_db       the agent's Postgres, reset to the seed data once per run (skips if Postgres is down)
+  db_session     a database session for one test, rolled back afterwards
   score          records a judge's verdict for the end-of-run report and LangSmith
 
 Options:
@@ -68,9 +70,41 @@ def rag_outputs(pytestconfig) -> OutputCache:
 @pytest.fixture(scope="session")
 def agent_outputs(pytestconfig) -> OutputCache:
     def produce(case):
+        _ensure_agent_db()  # only needed when the agent actually runs (not for reused outputs)
         from apps.agent.support_agent import run_agent
-        return {"message": case.message, **run_agent(case.message)}
+        # rollback=True: the run's refunds and tickets are undone, so every case sees the seed data.
+        return {"message": case.message, **run_agent(case.message, rollback=True)}
     return OutputCache("agent", produce, reuse=pytestconfig.getoption("--reuse-outputs"))
+
+
+# ---- The agent's database ----------------------------------------------------------
+
+_db_ready = False
+
+
+def _ensure_agent_db():
+    """Skip if Postgres is down; otherwise reset it to the seed data, once per test run."""
+    global _db_ready
+    from apps.agent import db
+    if not db.is_available():
+        pytest.skip(f"Postgres not reachable at {db.DATABASE_URL}. "
+                    "Start it with: docker compose up -d")
+    if not _db_ready:
+        db.reset()
+        _db_ready = True
+    return db
+
+
+@pytest.fixture(scope="session")
+def agent_db():
+    return _ensure_agent_db()
+
+
+@pytest.fixture
+def db_session(agent_db):
+    """A database session for one test; every change is rolled back afterwards."""
+    with agent_db.session(rollback=True) as s:
+        yield s
 
 
 # ---- Recording scores ----------------------------------------------------------

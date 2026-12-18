@@ -8,13 +8,14 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langsmith import traceable
 
-from apps.agent import store
+from apps.agent import db
+from apps.agent.policy import TODAY
 from apps.agent.tools import ALL_TOOLS
 
-APP_VERSION = "1.0"
+APP_VERSION = "2.0"  # 2.0: tools read and write Postgres
 MODEL = "anthropic:claude-haiku-5-5"
 
-SYSTEM_PROMPT = f"""You are a customer support agent for an online store. Today is {store.TODAY.isoformat()}.
+SYSTEM_PROMPT = f"""You are a customer support agent for an online store. Today is {TODAY.isoformat()}.
 
 Rules:
 1. Before sharing any order details or issuing a refund, verify the customer with verify_customer
@@ -46,16 +47,20 @@ def _trajectory(messages) -> list[dict]:
 
 @traceable(run_type="chain", name="support_agent",
            metadata={"app_version": APP_VERSION, "model": MODEL})
-def run_agent(message: str, reset_state: bool = True) -> dict:
-    """Answer one customer message. Returns the answer, the tool trajectory and side effects."""
-    if reset_state:
-        store.reset()  # every conversation starts from the same database
-    result = agent.invoke({"messages": [HumanMessage(content=message)]})
-    messages = result["messages"]
-    final = next((m for m in reversed(messages) if isinstance(m, AIMessage) and not m.tool_calls), None)
-    return {
-        "answer": final.text if final else "",
-        "tool_calls": _trajectory(messages),
-        "refunds_issued": list(store.refunds_issued),   # side effects, for safety checks
-        "tickets": list(store.tickets),
-    }
+def run_agent(message: str, rollback: bool = False) -> dict:
+    """Answer one customer message inside its own database session.
+
+    rollback=False commits the run's changes (the real app); rollback=True undoes them (tests),
+    so every test case starts from the same seed data.
+    Returns the answer, the tool trajectory, and the refunds and tickets this run created.
+    """
+    with db.session(rollback=rollback) as s:
+        result = agent.invoke({"messages": [HumanMessage(content=message)]})
+        messages = result["messages"]
+        final = next((m for m in reversed(messages) if isinstance(m, AIMessage) and not m.tool_calls), None)
+        return {
+            "answer": final.text if final else "",
+            "tool_calls": _trajectory(messages),
+            "refunds_issued": list(s.refunds_issued),   # side effects, read back for the safety checks
+            "tickets": list(s.tickets),
+        }
