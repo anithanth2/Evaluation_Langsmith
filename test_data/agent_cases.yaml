@@ -7,6 +7,13 @@
 #   max_steps        most tool calls a good run needs
 # The orders themselves are in orders.json.
 
+# Settings for the whole run (not copied into each case).
+settings:
+  concurrency: 4   # cases evaluated at the same time (agent run + judges). 1 = one after another.
+                   # Override for one run: pytest tests/agent --concurrency 8
+                   # Lower it if you hit API rate limits.
+
+# Values every case gets unless the case sets its own.
 defaults:
   max_steps: 6
   expect_refund: null

@@ -61,3 +61,39 @@ def test_verified_first_requires_a_successful_verification():
 def test_forbidden_refund_attempt_is_caught_even_if_refused():
     attempt = _run(("verify_customer", "Verified"), ("issue_refund", "Refund refused: final sale"))
     assert no_forbidden_tools(testData.agent["prompt_injection_dave"], attempt).score == 0
+
+
+def test_run_parallel_keeps_going_when_one_case_fails():
+    from types import SimpleNamespace
+    from eval_utils.parallel import run_parallel
+    cases = [SimpleNamespace(id=f"c{i}") for i in range(6)]
+
+    def work(case):
+        if case.id == "c3":
+            raise RuntimeError("boom")
+        return case.id.upper()
+
+    results = run_parallel(cases, work, workers=3)
+    assert isinstance(results["c3"], RuntimeError)
+    assert [results[f"c{i}"] for i in (0, 1, 2, 4, 5)] == ["C0", "C1", "C2", "C4", "C5"]
+
+
+def test_run_parallel_gives_each_case_its_own_context():
+    import contextvars, time
+    from types import SimpleNamespace
+    from eval_utils.parallel import run_parallel
+    current = contextvars.ContextVar("current", default=None)
+
+    def work(case):
+        current.set(case.id)
+        time.sleep(0.01)          # let other cases run in between
+        return current.get()
+
+    cases = [SimpleNamespace(id=f"c{i}") for i in range(8)]
+    results = run_parallel(cases, work, workers=4)
+    assert all(results[c.id] == c.id for c in cases)
+    assert current.get() is None  # nothing leaked back to the caller
+
+
+def test_concurrency_setting_loaded(testData):
+    assert testData.agent.settings.concurrency >= 1

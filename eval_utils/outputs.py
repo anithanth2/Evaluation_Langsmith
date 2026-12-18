@@ -9,6 +9,7 @@ you change a judge and want to re-score the same answers.
 """
 
 import json
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -23,20 +24,25 @@ class OutputCache:
         self.path = results_dir / f"{name}_outputs.jsonl"
         self._outputs: dict[str, dict] = {}
         self._saved: dict[str, dict] = {}
+        self._lock = threading.Lock()   # cases can finish at the same time when run in parallel
         if self.path.exists():
             with open(self.path, encoding="utf-8") as f:
                 self._saved = {r["id"]: r for r in map(json.loads, filter(str.strip, f))}
         if reuse:
             self._outputs = dict(self._saved)
 
+    def has(self, case) -> bool:
+        return case.id in self._outputs
+
     def get(self, case) -> dict:
         if case.id not in self._outputs:
             start = time.perf_counter()
-            output = dict(self.producer(case))
+            output = dict(self.producer(case))   # the slow part runs outside the lock
             output["id"] = case.id
             output["latency_s"] = round(time.perf_counter() - start, 2)
-            self._outputs[case.id] = output
-            self._save()
+            with self._lock:
+                self._outputs[case.id] = output
+                self._save()
         return self._outputs[case.id]
 
     def _save(self) -> None:

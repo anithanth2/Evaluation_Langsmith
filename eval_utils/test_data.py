@@ -11,6 +11,7 @@ Use it anywhere, in a test or a helper:
     testData.agent.by_category("refund_denied")
     testData.agent.orders["A1001"]   # the mock order the agent sees
     testData.agent.policy_cases      # expected refund eligibility per order
+    testData.agent.settings.concurrency  # how many agent cases to evaluate at once
 
 Tests also get the same object from the `testData` fixture in tests/conftest.py.
 The data itself stays in plain files (CSV, YAML, JSON) so it is easy to edit and review.
@@ -54,6 +55,15 @@ class AgentCase:
 
 
 @dataclass(frozen=True)
+class AgentSettings:
+    concurrency: int = 1   # agent cases evaluated at the same time
+
+    def __post_init__(self):
+        if self.concurrency < 1:
+            raise ValueError("settings.concurrency must be 1 or more")
+
+
+@dataclass(frozen=True)
 class PolicyCase:
     order_id: str
     eligible: bool
@@ -93,10 +103,11 @@ class RagData(_Cases):
 
 
 class AgentData(_Cases):
-    def __init__(self, cases, orders: dict, policy_cases: list[PolicyCase]):
+    def __init__(self, cases, orders: dict, policy_cases: list[PolicyCase], settings: AgentSettings):
         super().__init__(cases)
         self.orders = orders
         self.policy_cases = policy_cases
+        self.settings = settings
 
     @property
     def cases(self) -> list[AgentCase]:
@@ -134,7 +145,8 @@ def _load_agent(cases_path: Path, orders_path: Path) -> AgentData:
         cases.append(AgentCase(**merged))
     policy = [PolicyCase(**p) for p in raw.get("policy_cases", [])]
     orders = json.loads(orders_path.read_text(encoding="utf-8"))
-    return AgentData(cases, orders, policy)
+    settings = AgentSettings(**(raw.get("settings") or {}))
+    return AgentData(cases, orders, policy, settings)
 
 
 def load_test_data(data_dir: Path = TEST_DATA_DIR) -> TestData:

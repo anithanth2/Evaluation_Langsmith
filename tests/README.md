@@ -63,6 +63,19 @@ Never commit `.env`. It is in `.gitignore`.
 | `DEEPEVAL_THRESHOLD` | `0.7` | DeepEval scores 0 to 1; a score at or above this passes |
 | `DEFAULT_JUDGES` | `("claude", "deepeval")` | Judges that run when you don't pass `--judges` |
 
+### Settings in test data (`test_data/agent_cases.yaml`)
+
+```yaml
+settings:
+  concurrency: 4   # agent cases evaluated at the same time (agent run + judges)
+```
+
+| Setting | Default | What it controls |
+|---|---|---|
+| `settings.concurrency` | `4` | How many agent cases are evaluated at once. `1` runs them one after another. Lower it if you hit API rate limits. Tests can read it as `testData.agent.settings.concurrency`. |
+
+`settings` apply to the whole run. `defaults` are copied into every case unless the case sets its own value.
+
 The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/rag_app.py`, and `MODEL` and `SYSTEM_PROMPT` in `apps/agent/support_agent.py`.
 
 ### pytest settings (`pytest.ini`)
@@ -83,6 +96,7 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 |---|---|
 | `--judges claude` | Run only the Claude judge. Also `deepeval`, or `claude,deepeval` (the default). |
 | `--reuse-outputs` | Re-score answers saved by an earlier run instead of calling the apps again |
+| `--concurrency N` | Evaluate N agent cases at once for this run, overriding `settings.concurrency` |
 
 ## 3. Running the tests
 
@@ -104,6 +118,8 @@ pytest tests/rag --judges claude           # Claude judge only (fastest, cheapes
 pytest tests/rag --reuse-outputs           # re-score saved answers, don't call the app
 LANGSMITH_TEST_TRACKING=false pytest tests/agent   # keep the run local
 
+pytest tests/agent --concurrency 8         # 8 agent cases at a time for this run
+pytest tests/agent --concurrency 1         # one at a time (easier to read when debugging)
 pytest tests/agent -x                      # stop at the first failure
 pytest tests/agent -v                      # one line per test
 pytest tests/agent --lf                    # re-run only the tests that failed last time
@@ -115,6 +131,7 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 2. The first time a case is needed, its app runs once and the answer is saved to `results/<app>_outputs.jsonl`. Every judge for that case reuses the saved answer.
    - Before the first agent run, the database is reset to the seed data, once per test run.
    - Each agent case runs in its own database transaction, which is **rolled back** afterwards. A refund issued in one case never affects the next, and every case sees the same 6 orders.
+   - Agent cases are evaluated **up front, `settings.concurrency` at a time**. Each case's agent run and judges happen together, with progress lines like `[3/20] refund_allowed_alice: ok`. The tests then check the finished results, so the pass/fail rules, the report and LangSmith work exactly as before. Because each case has its own transaction, parallel cases can't see each other's refunds.
 3. Each judge scores the answer, and every score is recorded and sent to LangSmith.
 4. The test fails if any **gate** fails (see section 4). Other scores are recorded but don't fail the test.
 5. At the end, the terminal shows a summary and the reports are written to `results/`.
@@ -133,6 +150,7 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 - **RAG case:** 4 Claude judge calls, plus several calls per DeepEval metric (5 metrics).
 - **Agent case:** 1 Claude judge call, plus DeepEval outcome and tool correctness.
 - **Cheaper runs:** `--judges claude`, `-k` to pick cases, or `--reuse-outputs` to skip the apps.
+- **Faster agent runs:** `settings.concurrency` (default 4) evaluates several cases at once, about 3 to 4 times faster than one at a time. It doesn't change the cost: the same calls are made, just in parallel.
 - **First RAG run:** builds the docs index, which takes a few minutes. Later runs load `resources/langsmith_docs_v2.parquet`.
 
 ## 4. What each test checks
@@ -278,6 +296,7 @@ Mark tests that call Claude with `@pytest.mark.llm`, so `pytest -m "not llm"` st
 | DeepEval metrics | `eval_utils/deepeval_metrics.py` |
 | DeepEval pass mark or judge model | `eval_utils/config.py` |
 | Which judges the report compares | `AGREEMENT_PAIRS` in `eval_utils/reporting.py` |
+| What runs for each agent case | `evaluate_agent_case` in `eval_utils/agent_eval.py` (used by the parallel setup) |
 
 After changing a judge, re-score without calling the apps:
 
@@ -354,4 +373,6 @@ Add the two keys under the repo's **Settings → Secrets and variables → Actio
 | `docker compose up` fails: port 5433 is already allocated | Something else uses port 5433. Change `"5433:5432"` in `docker-compose.yml` and the port in `DATABASE_URL` to the same free port. |
 | `relation "orders" does not exist` | The tables haven't been created yet. Run `python -m apps.agent.db reset`. |
 | You want a fresh database | `docker compose down -v` deletes the data, then `docker compose up -d` and `python -m apps.agent.db reset`. |
+| `429` / rate limit errors during agent tests | Too many calls at once. Lower `settings.concurrency`, or run with `--concurrency 2`. |
+| A parallel run is hard to follow when debugging | Run with `--concurrency 1 -k <case id>` to see one case on its own. |
 | `Unknown judges` error | `--judges` accepts only `claude`, `deepeval`, or both, comma-separated. |

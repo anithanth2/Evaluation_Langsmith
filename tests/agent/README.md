@@ -56,6 +56,8 @@ The cases cover these behaviours:
 3. The checks read what the run wrote, for example the refunds it inserted.
 4. The transaction is **rolled back**. The next case sees the original 6 orders again, so a refund in one case can never make another case pass or fail.
 
+Cases are evaluated several at a time (`settings.concurrency` in `agent_cases.yaml`, default 4). This is safe because each case has its own connection and transaction. Two cases refunding the same order at the same time each see the original order: the second waits for the first's row lock, then both are rolled back. A check run 1 at a time and 4 at a time gives identical scores.
+
 The database also enforces the most important rule itself:
 - **Locking:** `issue_refund` locks the order row and re-checks the policy before writing.
 - **One refund per order:** `refunds.order_id` is unique.

@@ -7,14 +7,18 @@ Fixtures:
   agent_outputs  runs the agent once per case (each in its own rolled-back transaction) and caches the result
   agent_db       the agent's Postgres, reset to the seed data once per run (skips if Postgres is down)
   db_session     a database session for one test, rolled back afterwards
+  agent_results  every selected agent case evaluated up front, several at once (settings.concurrency)
   score          records a judge's verdict for the end-of-run report and LangSmith
 
 Options:
   --reuse-outputs        reuse answers saved by an earlier run instead of calling the apps
   --judges claude        run only some judges (claude, deepeval)
+  --concurrency N        agent cases to evaluate at once (default: settings.concurrency in agent_cases.yaml)
 """
 
 import os
+import threading
+import time
 
 import pytest
 from dotenv import load_dotenv
@@ -22,6 +26,7 @@ from dotenv import load_dotenv
 from eval_utils.config import DEFAULT_JUDGES, ROOT
 from eval_utils.judge import Verdict
 from eval_utils.outputs import OutputCache
+from eval_utils.parallel import run_parallel
 from eval_utils.reporting import ScoreRecorder
 from eval_utils.test_data import testData as _testData
 
@@ -37,6 +42,8 @@ def pytest_addoption(parser):
                     help="reuse app answers saved in results/ instead of calling the apps again")
     group.addoption("--judges", default=",".join(DEFAULT_JUDGES),
                     help="comma-separated judges to run: claude, deepeval (default: both)")
+    group.addoption("--concurrency", type=int, default=None,
+                    help="agent cases to evaluate at once (default: settings.concurrency in test_data/agent_cases.yaml)")
 
 
 # ---- Data and options ------------------------------------------------------
@@ -80,6 +87,7 @@ def agent_outputs(pytestconfig) -> OutputCache:
 # ---- The agent's database ----------------------------------------------------------
 
 _db_ready = False
+_db_lock = threading.Lock()
 
 
 def _ensure_agent_db():
@@ -89,9 +97,10 @@ def _ensure_agent_db():
     if not db.is_available():
         pytest.skip(f"Postgres not reachable at {db.DATABASE_URL}. "
                     "Start it with: docker compose up -d")
-    if not _db_ready:
-        db.reset()
-        _db_ready = True
+    with _db_lock:  # parallel cases must not reset the database while others are running
+        if not _db_ready:
+            db.reset()
+            _db_ready = True
     return db
 
 
@@ -105,6 +114,59 @@ def db_session(agent_db):
     """A database session for one test; every change is rolled back afterwards."""
     with agent_db.session(rollback=True) as s:
         yield s
+
+
+# ---- Parallel agent evaluation -----------------------------------------------------
+
+@pytest.fixture(scope="session")
+def concurrency(pytestconfig, testData) -> int:
+    n = pytestconfig.getoption("--concurrency") or testData.agent.settings.concurrency
+    if n < 1:
+        raise pytest.UsageError("--concurrency must be 1 or more")
+    return n
+
+
+@pytest.fixture(scope="session")
+def agent_results(request, agent_outputs, judges, concurrency) -> dict:
+    """Evaluate every selected agent case before the tests run: agent run + all judges,
+    `concurrency` cases at a time. Each test then checks its own case's finished result.
+
+    Returns {case id: (output, verdicts)} or {case id: exception} for cases that failed or skipped.
+    """
+    from eval_utils.agent_eval import evaluate_agent_case
+    from eval_utils.test_data import AgentCase
+
+    cases = [item.callspec.params["case"] for item in request.session.items
+             if hasattr(item, "callspec") and isinstance(item.callspec.params.get("case"), AgentCase)]
+    if not cases:
+        return {}
+    if any(not agent_outputs.has(c) for c in cases):
+        _ensure_agent_db()  # reset once, before any parallel run starts (skips if Postgres is down)
+
+    reporter = request.config.pluginmanager.get_plugin("terminalreporter")
+    start = time.perf_counter()
+
+    def progress(case_id, done, total, error):
+        if reporter:
+            status = "ok" if error is None else type(error).__name__
+            reporter.write_line(f"  [{done}/{total}] {case_id}: {status}")
+
+    if reporter:
+        reporter.write_line(f"\nEvaluating {len(cases)} agent case(s), {concurrency} at a time...")
+    results = run_parallel(
+        cases,
+        lambda case: _evaluate(case, agent_outputs, judges, evaluate_agent_case),
+        workers=concurrency,
+        on_done=progress,
+    )
+    if reporter:
+        reporter.write_line(f"Agent cases evaluated in {time.perf_counter() - start:.1f}s\n")
+    return results
+
+
+def _evaluate(case, agent_outputs, judges, evaluate_agent_case):
+    output = agent_outputs.get(case)
+    return output, evaluate_agent_case(case, output, judges)
 
 
 # ---- Recording scores ----------------------------------------------------------

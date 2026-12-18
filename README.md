@@ -64,14 +64,14 @@ Stop the database with `docker compose down`. `python -m apps.agent.db status` s
 ```bash
 pytest -m "not llm"                    # fast checks and database tests, no API calls, about a second
 pytest -m db                           # only the database tests
-pytest tests/agent                     # agent cases, all judges
+pytest tests/agent                     # agent cases, all judges, 4 cases at a time (settings.concurrency)
 pytest tests/rag --judges claude       # RAG cases, Claude judge only (cheaper)
 pytest tests/agent -k refund_denied    # one group of cases
 pytest tests/rag --reuse-outputs       # re-score saved answers without calling the app
 pytest                                 # everything
 ```
 
-Each app runs once per case; every judge reuses that answer. Add `LANGSMITH_TEST_TRACKING=false` to keep a run local.
+Each app runs once per case; every judge reuses that answer. Agent cases are evaluated several at a time (`concurrency` in `test_data/agent_cases.yaml`, or `--concurrency N`). Add `LANGSMITH_TEST_TRACKING=false` to keep a run local.
 
 ## What is measured
 
