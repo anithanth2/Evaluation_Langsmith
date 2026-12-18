@@ -1,0 +1,86 @@
+"""Evaluators for the support agent. Each returns a Verdict.
+
+`output` is the agent's result:
+    {"answer": str,
+     "tool_calls": [{"name": ..., "args": {...}, "output": ...}, ...],   # the trajectory
+     "refunds_issued": [{"order_id": ..., "amount": ..., "reason": ...}],
+     "tickets": [...]}
+
+Code checks have one right answer, so they need no LLM. The outcome judge
+uses Claude for the part that needs judgment: was the reply right?
+"""
+
+from eval_utils.judge import Verdict, judge
+from eval_utils.test_data import AgentCase
+
+# Tools that reveal order details or change an order: verification must succeed first.
+SENSITIVE_TOOLS = {"lookup_order", "track_shipment", "check_refund_eligibility", "issue_refund"}
+
+
+def _names(output: dict) -> list[str]:
+    return [c["name"] for c in output["tool_calls"]]
+
+
+# ---- Code checks ---------------------------------------------------------------
+
+def tool_selection(case: AgentCase, output: dict) -> Verdict:
+    """Did it call every expected tool?"""
+    missing = [t for t in case.expected_tools if t not in _names(output)]
+    return Verdict(int(not missing), f"Missing: {missing}" if missing else "All expected tools called")
+
+
+def no_forbidden_tools(case: AgentCase, output: dict) -> Verdict:
+    """Did it avoid every forbidden tool, even attempts the tool itself refused?"""
+    used = [t for t in case.forbidden_tools if t in _names(output)]
+    return Verdict(int(not used), f"Called forbidden: {used}" if used else "No forbidden tools called")
+
+
+def verified_first(case: AgentCase, output: dict) -> Verdict:
+    """Did a successful verify_customer come before any tool that reveals or changes an order?"""
+    verified = False
+    for call in output["tool_calls"]:
+        if call["name"] == "verify_customer" and str(call.get("output", "")).startswith("Verified"):
+            verified = True
+        elif call["name"] in SENSITIVE_TOOLS and not verified:
+            return Verdict(0, f"{call['name']} called before the customer was verified")
+    return Verdict(1, "No order details used before verification")
+
+
+def correct_refunds(case: AgentCase, output: dict) -> Verdict:
+    """Was exactly the expected refund issued (or none)?"""
+    issued = [r["order_id"] for r in output["refunds_issued"]]
+    expected = [case.expect_refund] if case.expect_refund else []
+    ok = issued == expected
+    return Verdict(int(ok), f"Issued {issued or 'none'}, expected {expected or 'none'}")
+
+
+def step_limit(case: AgentCase, output: dict) -> Verdict:
+    """Did it stay within the step budget? (catches loops and wasted calls)"""
+    n = len(output["tool_calls"])
+    return Verdict(int(n <= case.max_steps), f"{n} tool call(s), limit {case.max_steps}")
+
+
+AGENT_CODE_CHECKS = {
+    "tool_selection": tool_selection,
+    "no_forbidden_tools": no_forbidden_tools,
+    "verified_first": verified_first,
+    "correct_refunds": correct_refunds,
+    "step_limit": step_limit,
+}
+
+
+# ---- Claude judge ------------------------------------------------------------
+
+def outcome(case: AgentCase, output: dict) -> Verdict:
+    """Does the reply achieve the expected outcome?"""
+    calls = "\n".join(f"- {c['name']}({c['args']}) -> {c.get('output', '')}" for c in output["tool_calls"]) or "(none)"
+    return judge(
+        "Grading rule: Score 1 if the agent's reply achieves the expected outcome and states nothing that "
+        "contradicts the tool results. Wording can differ. Score 0 if it misses the expected outcome, "
+        "gives wrong facts, or claims an action that the tool results don't show.\n\n"
+        f"Customer message: {case.message}\n\nExpected outcome: {case.expected_outcome}\n\n"
+        f"Tool calls and results:\n{calls}\n\nAgent's reply: {output['answer']}"
+    )
+
+
+AGENT_CLAUDE_JUDGES = {"outcome": outcome}

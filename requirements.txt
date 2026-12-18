@@ -1,15 +1,20 @@
+# Apps
 anthropic
-langsmith
-python-dotenv
+langchain>=1.0
+langchain-anthropic
 langchain-community
 langchain-text-splitters
 langchain-huggingface
 sentence-transformers
 scikit-learn
-pandas
-pyarrow
 beautifulsoup4
 lxml
 tiktoken
+pyarrow
+python-dotenv
+# Evaluation framework
+langsmith[pytest]
 deepeval>=4.3
 pytest
+pyyaml
+pandas

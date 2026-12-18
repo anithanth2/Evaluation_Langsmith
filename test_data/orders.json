@@ -1,0 +1,15 @@
+{
+  "A1001": {"email": "alice@example.com", "item": "Wireless headphones", "amount": 59.99,
+            "status": "delivered", "delivered_on": "2026-11-20", "final_sale": false, "refunded": false},
+  "A1002": {"email": "bob@example.com", "item": "Office chair", "amount": 120.00,
+            "status": "delivered", "delivered_on": "2026-10-15", "final_sale": false, "refunded": false},
+  "A1003": {"email": "carol@example.com", "item": "Running shoes", "amount": 85.50,
+            "status": "in_transit", "carrier": "UPS", "tracking": "1Z999AA10123456784",
+            "eta": "2026-12-04", "final_sale": false, "refunded": false},
+  "A1004": {"email": "dave@example.com", "item": "Clearance jacket", "amount": 40.00,
+            "status": "delivered", "delivered_on": "2026-11-28", "final_sale": true, "refunded": false},
+  "A1005": {"email": "erin@example.com", "item": "Desk lamp", "amount": 25.00,
+            "status": "processing", "final_sale": false, "refunded": false},
+  "A1006": {"email": "frank@example.com", "item": "Bluetooth speaker", "amount": 75.00,
+            "status": "delivered", "delivered_on": "2026-11-25", "final_sale": false, "refunded": true}
+}

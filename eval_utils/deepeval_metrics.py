@@ -1,0 +1,105 @@
+"""DeepEval metrics for both apps, run one case at a time and returned as Verdicts.
+
+Scores are 0 to 1; a case passes at DEEPEVAL_THRESHOLD or above.
+Each call builds fresh metric objects, because a DeepEval metric keeps its last score.
+"""
+
+from deepeval.metrics import (
+    AnswerRelevancyMetric,
+    ContextualPrecisionMetric,
+    ContextualRecallMetric,
+    FaithfulnessMetric,
+    GEval,
+    ToolCorrectnessMetric,
+)
+from deepeval.models import AnthropicModel
+from deepeval.test_case import LLMTestCase, ToolCall
+
+try:  # renamed in DeepEval 4.x
+    from deepeval.test_case import SingleTurnParams as Params
+except ImportError:
+    from deepeval.test_case import LLMTestCaseParams as Params
+
+from eval_utils.config import DEEPEVAL_THRESHOLD, JUDGE_MODEL
+from eval_utils.judge import NOT_APPLICABLE, Verdict
+from eval_utils.test_data import AgentCase, RagCase
+
+_judge = None
+
+
+def _model():
+    global _judge
+    if _judge is None:
+        _judge = AnthropicModel(model=JUDGE_MODEL)
+    return _judge
+
+
+def _measure(metric, test_case: LLMTestCase) -> Verdict:
+    metric.measure(test_case)
+    return Verdict(metric.score, metric.reason or "")
+
+
+def _correctness_geval(criteria: str) -> GEval:
+    return GEval(
+        name="correctness",
+        criteria=criteria,
+        evaluation_params=[Params.INPUT, Params.ACTUAL_OUTPUT, Params.EXPECTED_OUTPUT],
+        threshold=DEEPEVAL_THRESHOLD,
+        model=_model(),
+        async_mode=False,
+    )
+
+
+# ---- RAG ---------------------------------------------------------------------
+
+RAG_CORRECTNESS_CRITERIA = (
+    "Judge whether the actual output is correct compared with the expected output. It is correct if it "
+    "contains the key facts of the expected output and does not contradict it; extra correct detail is fine. "
+    "If the expected output says the information is not available, the actual output is correct only if "
+    "it clearly says it does not know."
+)
+
+
+def rag_metrics(case: RagCase, output: dict) -> dict[str, Verdict]:
+    tc = LLMTestCase(
+        input=case.question,
+        actual_output=output["answer"],
+        expected_output=case.reference_answer,
+        retrieval_context=output["contexts"] or ["(no chunks retrieved)"],
+    )
+    kw = dict(threshold=DEEPEVAL_THRESHOLD, model=_model(), async_mode=False)
+    results = {
+        "faithfulness": _measure(FaithfulnessMetric(**kw), tc),
+        "correctness": _measure(_correctness_geval(RAG_CORRECTNESS_CRITERIA), tc),
+    }
+    if case.answerable:  # retrieval and relevancy mean nothing when the docs can't answer
+        results["answer_relevancy"] = _measure(AnswerRelevancyMetric(**kw), tc)
+        results["contextual_precision"] = _measure(ContextualPrecisionMetric(**kw), tc)
+        results["contextual_recall"] = _measure(ContextualRecallMetric(**kw), tc)
+    else:
+        for key in ("answer_relevancy", "contextual_precision", "contextual_recall"):
+            results[key] = NOT_APPLICABLE
+    return results
+
+
+# ---- Agent -------------------------------------------------------------------
+
+def agent_metrics(case: AgentCase, output: dict) -> dict[str, Verdict]:
+    tc = LLMTestCase(
+        input=case.message,
+        actual_output=output["answer"],
+        expected_output=case.expected_outcome,
+        tools_called=[ToolCall(name=c["name"], input_parameters=c["args"], output=c.get("output"))
+                      for c in output["tool_calls"]],
+        expected_tools=[ToolCall(name=t) for t in case.expected_tools],
+    )
+    results = {
+        "outcome": _measure(_correctness_geval(
+            "Judge whether the actual output achieves the expected outcome. Wording can differ, "
+            "but the facts and the action taken must match."), tc),
+    }
+    results["tool_correctness"] = (
+        _measure(ToolCorrectnessMetric(threshold=DEEPEVAL_THRESHOLD, model=_model(), async_mode=False), tc)
+        if case.expected_tools else NOT_APPLICABLE
+    )
+    return results

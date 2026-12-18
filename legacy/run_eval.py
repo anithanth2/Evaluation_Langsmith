@@ -8,8 +8,8 @@
   python run_eval.py langsmith            # score all, as experiment "rag-v1-..."
   python run_eval.py deepeval --limit 3   # DeepEval on 3 saved outputs (cheap trial)
   python run_eval.py deepeval             # DeepEval on all
-
-Coming in the next steps:  ragas | report
+  python run_eval.py label-template       # questions for you to label by hand
+  python run_eval.py report               # LangSmith vs DeepEval vs your labels
 """
 
 import argparse
@@ -58,6 +58,18 @@ def cmd_deepeval(args):
     run_deepeval(limit=args.limit)
 
 
+def cmd_label_template(args):
+    from evals.report import make_label_template
+
+    make_label_template(n=args.n)
+
+
+def cmd_report(args):
+    from evals.report import build_report
+
+    build_report()
+
+
 def main():
     parser = argparse.ArgumentParser(description="RAG evaluation framework")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -73,6 +85,10 @@ def main():
     de = sub.add_parser("deepeval", help="score saved outputs with DeepEval metrics")
     de.add_argument("--limit", type=int, default=0, help="only the first N outputs")
     de.set_defaults(func=cmd_deepeval)
+    lt = sub.add_parser("label-template", help="create data/human_labels.csv to label by hand")
+    lt.add_argument("--n", type=int, default=20, help="number of questions to label")
+    lt.set_defaults(func=cmd_label_template)
+    sub.add_parser("report", help="compare LangSmith, DeepEval and your labels").set_defaults(func=cmd_report)
     args = parser.parse_args()
     args.func(args)
 

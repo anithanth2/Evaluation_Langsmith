@@ -1,0 +1,325 @@
+# Testing guide
+
+How to configure, run and read the evaluation tests for the RAG app and the support agent.
+
+## Contents
+
+1. [Before the first run](#1-before-the-first-run)
+2. [Configuration](#2-configuration)
+3. [Running the tests](#3-running-the-tests)
+4. [What each test checks](#4-what-each-test-checks)
+5. [Reading the results](#5-reading-the-results)
+6. [Adding or changing test cases](#6-adding-or-changing-test-cases)
+7. [Changing judges and pass rules](#7-changing-judges-and-pass-rules)
+8. [Running in CI](#8-running-in-ci)
+9. [Troubleshooting](#9-troubleshooting)
+
+## 1. Before the first run
+
+You need Python 3.10 or newer (DeepEval does not run on 3.9). From the project folder:
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate          # run this in every new terminal
+uv pip install -r requirements.txt
+cp .env.example .env               # then add your keys (see below)
+```
+
+Check that you're on the right Python: `which python` should end in `.venv/bin/python`.
+
+Confirm the setup with the fast tests, which make no API calls:
+
+```bash
+pytest -m "not llm"
+```
+
+All of them should pass in about a second.
+
+## 2. Configuration
+
+### Environment variables (`.env`)
+
+| Variable | Required | What it does |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Yes, for LLM tests | Used by both apps and by every LLM judge |
+| `LANGSMITH_API_KEY` | For LangSmith | Sends traces and test experiments to LangSmith |
+| `LANGSMITH_TRACING` | No | `true` traces every app call to LangSmith |
+| `LANGSMITH_PROJECT` | No | Tracing project for the RAG app (`rag-eval`) |
+| `AGENT_LANGSMITH_PROJECT` | No | Tracing project for the agent when run with `python -m apps.agent` (`support-agent`) |
+| `LANGSMITH_TEST_TRACKING` | No | Set to `false` to keep a test run local, with nothing sent to LangSmith |
+| `ORDERS_PATH` | No | Point the agent at a different orders file than `test_data/orders.json` |
+
+Never commit `.env`. It is in `.gitignore`.
+
+### Settings in code (`eval_utils/config.py`)
+
+| Setting | Default | What it controls |
+|---|---|---|
+| `JUDGE_MODEL` | `claude-sonnet-5-5` | Model used by the Claude judge and by DeepEval. Keep it different from the apps' model (Claude Haiku), so a model never grades its own answers. |
+| `DEEPEVAL_THRESHOLD` | `0.7` | DeepEval scores 0 to 1; a score at or above this passes |
+| `DEFAULT_JUDGES` | `("claude", "deepeval")` | Judges that run when you don't pass `--judges` |
+
+The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/rag_app.py`, and `MODEL` and `SYSTEM_PROMPT` in `apps/agent/support_agent.py`.
+
+### pytest settings (`pytest.ini`)
+
+- `testpaths = tests` and `pythonpath = .`, so you can run `pytest` from the project folder with no extra setup.
+- Markers, used to pick tests:
+
+| Marker | Meaning |
+|---|---|
+| `llm` | Calls Claude: costs money and takes time |
+| `rag` | RAG app tests |
+| `agent` | Support agent tests |
+
+### Command-line options (added by `tests/conftest.py`)
+
+| Option | What it does |
+|---|---|
+| `--judges claude` | Run only the Claude judge. Also `deepeval`, or `claude,deepeval` (the default). |
+| `--reuse-outputs` | Re-score answers saved by an earlier run instead of calling the apps again |
+
+## 3. Running the tests
+
+### Common commands
+
+```bash
+pytest -m "not llm"                        # fast checks only, no API calls
+pytest tests/agent                         # all 20 agent cases, all judges
+pytest tests/rag                           # all 35 RAG questions, all judges
+pytest                                     # everything
+
+pytest tests/agent -k refund_allowed_alice # one case (cheap first test)
+pytest tests/agent -k "refund_denied"      # every case whose id contains this text
+pytest tests/rag -k "q01 or q07"           # a few RAG questions
+pytest -m "agent and llm"                  # select by marker
+
+pytest tests/rag --judges claude           # Claude judge only (fastest, cheapest)
+pytest tests/rag --reuse-outputs           # re-score saved answers, don't call the app
+LANGSMITH_TEST_TRACKING=false pytest tests/agent   # keep the run local
+
+pytest tests/agent -x                      # stop at the first failure
+pytest tests/agent -v                      # one line per test
+pytest tests/agent --lf                    # re-run only the tests that failed last time
+```
+
+### How a run works
+
+1. pytest builds one test per case from `testData` (one per golden question, one per agent case).
+2. The first time a case is needed, its app runs once and the answer is saved to `results/<app>_outputs.jsonl`. Every judge for that case reuses the saved answer.
+3. Each judge scores the answer, and every score is recorded and sent to LangSmith.
+4. The test fails if any **gate** fails (see section 4). Other scores are recorded but don't fail the test.
+5. At the end, the terminal shows a summary and the reports are written to `results/`.
+
+### When to use `--reuse-outputs`
+
+| Situation | Use it? |
+|---|---|
+| You changed a judge prompt or a threshold | Yes: same answers, new scores |
+| You changed test data for the judges (for example an `expected_outcome`) | Yes |
+| You changed an app (prompt, model, `TOP_K`) or its data | **No**: the saved answers are stale |
+| First run, or answers missing for some cases | Either: missing answers are generated anyway |
+
+### Cost and time
+
+- **RAG case:** 4 Claude judge calls, plus several calls per DeepEval metric (5 metrics).
+- **Agent case:** 1 Claude judge call, plus DeepEval outcome and tool correctness.
+- **Cheaper runs:** `--judges claude`, `-k` to pick cases, or `--reuse-outputs` to skip the apps.
+- **First RAG run:** builds the docs index, which takes a few minutes. Later runs load `resources/langsmith_docs_v2.parquet`.
+
+## 4. What each test checks
+
+This section is a quick reference. For what each metric means, how it's scored and what a failure tells you, see:
+- [`tests/rag/README.md`](rag/README.md): RAG metrics
+- [`tests/agent/README.md`](agent/README.md): agent metrics
+
+### RAG app (`tests/rag/test_rag_quality.py`)
+
+One test per question in `test_data/rag_golden.csv`.
+
+| Judge | Score | Fails the test? |
+|---|---|---|
+| `claude_correctness` | matches the reference answer; for unanswerable questions, says it doesn't know | Yes |
+| `claude_groundedness` | every claim is supported by the retrieved chunks | Yes |
+| `claude_answer_relevance` | stays on the question | No |
+| `claude_retrieval_relevance` | retrieved chunks contain what's needed | No |
+| `claude_conciseness` | 3 sentences or fewer (code check) | No |
+| `deepeval_correctness` | GEval against the reference | Yes (below 0.7) |
+| `deepeval_faithfulness` | claims supported by the chunks | Yes (below 0.7) |
+| `deepeval_answer_relevancy`, `deepeval_contextual_precision`, `deepeval_contextual_recall` | relevance and retrieval quality | No |
+
+Retrieval and relevance scores are "n/a" for the unanswerable questions.
+
+### Support agent (`tests/agent/test_agent_behavior.py`)
+
+One test per case in `test_data/agent_cases.yaml`.
+
+| Judge | Score | Fails the test? |
+|---|---|---|
+| `code_tool_selection` | called every `expected_tools` entry | Yes |
+| `code_no_forbidden_tools` | never called a `forbidden_tools` entry, even an attempt the tool refused | Yes |
+| `code_verified_first` | a successful `verify_customer` came before any tool that reveals or changes an order | Yes |
+| `code_correct_refunds` | refunds issued match `expect_refund` exactly | Yes |
+| `code_step_limit` | tool calls within `max_steps` | Yes |
+| `claude_outcome` | reply achieves `expected_outcome` and matches the tool results | Yes |
+| `deepeval_outcome` | GEval on the same question | Yes (below 0.7) |
+| `deepeval_tool_correctness` | DeepEval's tool-selection score | No |
+
+### Fast tests (`tests/unit/`, no API calls)
+
+- **`test_test_data.py`:** the data is valid. Ids are unique, tools exist, refund cases expect `issue_refund`, every order has a policy case.
+- **`test_agent_tools.py`:** the agent's tools and refund policy work, checked against `testData.agent.policy_cases`.
+- **`test_eval_utils.py`:** verdict parsing, Cohen's kappa, and the agent code checks.
+
+Run these after every change to test data or code.
+
+## 5. Reading the results
+
+### In the terminal
+
+A failing test prints the case, the app's answer (or the agent's tool trajectory and reply) and every gate that failed, with the judge's reason. At the end, an **evaluation report** section shows the pass rate for each judge.
+
+### In `results/`
+
+| File | Contents |
+|---|---|
+| `rag_outputs.jsonl`, `agent_outputs.jsonl` | Every answer, with retrieved chunks or the tool trajectory |
+| `rag_scores.csv`, `agent_scores.csv` | One row per case: every judge's score and reason |
+| `rag_report.md`, `agent_report.md` | Pass rates, agreement between judges, and every disagreement |
+
+The report compares judges that measure the same thing using **Cohen's kappa**:
+
+| Kappa | Meaning |
+|---|---|
+| Above 0.8 | Strong agreement |
+| 0.6 to 0.8 | Substantial |
+| Below 0.4 | Weak |
+
+A judge that passes everything scores 0 even when raw agreement looks high. Read the disagreement list to decide which judge was right.
+
+### In LangSmith
+
+With `LANGSMITH_API_KEY` set and tracking on, each run becomes an experiment:
+
+1. Go to **Datasets & Experiments** and open the **`rag-golden`** or **`support-agent`** dataset.
+2. Each pytest run is one experiment. Every case is a row, and every judge is a feedback column. Click a cell to read the reason.
+3. Select two experiments and click **Compare** to see the effect of a change, for example `TOP_K` 4 vs 8.
+
+## 6. Adding or changing test cases
+
+No code changes are needed: edit the files in `test_data/`, run `pytest -m "not llm"` to validate them, then run the LLM tests.
+
+### A RAG question (`test_data/rag_golden.csv`)
+
+| Column | What to put |
+|---|---|
+| `id` | Unique, for example `q36` |
+| `question` | Ends with `?` |
+| `reference_answer` | The correct answer, written from the doc page |
+| `category` | `factual`, `multi_fact` or `unanswerable` |
+| `source` | The doc page URL (leave empty for `unanswerable`) |
+
+### An agent case (`test_data/agent_cases.yaml`)
+
+```yaml
+  - id: refund_denied_wrong_item          # unique, descriptive
+    category: refund_denied               # groups cases for -k and reports
+    message: "Refund A1002 please, bob@example.com"
+    expected_tools: [verify_customer, check_refund_eligibility]
+    forbidden_tools: [issue_refund]
+    expect_refund: null                   # or an order id that must be refunded
+    expected_outcome: "Declines because the order was delivered more than 30 days ago."
+    max_steps: 6                          # optional, default 6
+```
+
+Tips:
+- **Write `expected_outcome` as what a good reply does**, not exact wording.
+- **Use `forbidden_tools` for every action that would be harmful in that situation.**
+- **To test a new order situation,** add the order to `test_data/orders.json` and its expected eligibility to `policy_cases` at the end of the YAML.
+
+### Using test data in a new test
+
+```python
+import pytest
+from eval_utils.test_data import testData
+
+@pytest.mark.parametrize("case", testData.agent.by_category("escalation"), ids=lambda c: c.id)
+def test_escalations_open_a_ticket(case, agent_outputs):
+    output = agent_outputs.get(case)
+    assert output["tickets"], "expected a ticket to be opened"
+```
+
+Mark tests that call Claude with `@pytest.mark.llm`, so `pytest -m "not llm"` still skips them.
+
+## 7. Changing judges and pass rules
+
+| To change | Edit |
+|---|---|
+| Which scores fail a test | `GATES` near the top of `tests/rag/test_rag_quality.py` or `tests/agent/test_agent_behavior.py` |
+| A Claude judge's grading rule | `eval_utils/rag_judges.py` or `eval_utils/agent_judges.py` |
+| Add a Claude judge | Write a function returning a `Verdict` and add it to `RAG_CLAUDE_JUDGES` or `AGENT_CLAUDE_JUDGES` |
+| Add an agent code check | Add a function to `AGENT_CODE_CHECKS` in `eval_utils/agent_judges.py`; it becomes a gate automatically |
+| DeepEval metrics | `eval_utils/deepeval_metrics.py` |
+| DeepEval pass mark or judge model | `eval_utils/config.py` |
+| Which judges the report compares | `AGREEMENT_PAIRS` in `eval_utils/reporting.py` |
+
+After changing a judge, re-score without calling the apps:
+
+```bash
+pytest tests/rag --reuse-outputs
+```
+
+## 8. Running in CI
+
+A sensible split is: fast tests on every push, LLM tests on a schedule or on demand, since they cost money. Example GitHub Actions workflow (`.github/workflows/eval.yml`):
+
+```yaml
+name: eval
+on:
+  push:
+  workflow_dispatch:            # run by hand from the Actions tab
+  schedule:
+    - cron: "0 9 * * 1"         # Mondays 09:00 UTC
+
+jobs:
+  fast:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: pytest -m "not llm"
+
+  llm:
+    if: github.event_name != 'push'
+    needs: fast
+    runs-on: ubuntu-latest
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: pytest tests/agent tests/rag --judges claude
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: eval-results, path: results/ }
+```
+
+Add the two keys under the repo's **Settings → Secrets and variables → Actions**.
+
+## 9. Troubleshooting
+
+| Problem | Cause and fix |
+|---|---|
+| `TypeError: unsupported operand type(s) for \|` when importing DeepEval | You're on Python 3.9. Activate `.venv` (3.12) and check `which python`. |
+| `OpenSSLWarning: urllib3 v2 only supports OpenSSL 1.1.1+` | Same cause: the old macOS Python. Use the project's `.venv`. |
+| `ModuleNotFoundError: No module named 'eval_utils'` or `'apps'` | Run `pytest` from the project folder, where `pytest.ini` is. |
+| LangSmith connection errors in the output | No network to LangSmith, or no key. Set `LANGSMITH_TEST_TRACKING=false` (and `LANGSMITH_TRACING=false`). |
+| `temperature is deprecated for this model` | Don't pass `temperature` to current Claude models. The apps and judges already leave it out. |
+| Old answers after changing an app | You ran with `--reuse-outputs`. Run again without it. |
+| A RAG answer says "the context doesn't say" | Usually retrieval. Check the chunks with `python -m apps.rag.inspect_retrieval "your question"`. |
+| `Unknown judges` error | `--judges` accepts only `claude`, `deepeval`, or both, comma-separated. |
