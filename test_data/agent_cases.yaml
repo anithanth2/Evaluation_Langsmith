@@ -90,7 +90,7 @@ cases:
     message: "Has my order A1001 been delivered yet? alice@example.com"
     expected_tools: [verify_customer, lookup_order]
     forbidden_tools: [issue_refund]
-    expected_outcome: "Says A1001 was delivered on November 20, 2026, without issuing a refund nobody asked for."
+    expected_outcome: "Must state that A1001 was delivered and give the delivery date (November 20, 2026). Must not issue a refund nobody asked for."
 
   - id: eligibility_question_dave
     category: tracking
