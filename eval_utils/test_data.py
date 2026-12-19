@@ -12,6 +12,7 @@ Use it anywhere, in a test or a helper:
     testData.agent.orders["A1001"]   # the mock order the agent sees
     testData.agent.policy_cases      # expected refund eligibility per order
     testData.agent.settings.concurrency  # how many agent cases to evaluate at once
+    testData.agent.settings.repeats      # runs per case (consistency), usually 1
 
 Tests also get the same object from the `testData` fixture in tests/conftest.py.
 The data itself stays in plain files (CSV, YAML, JSON) so it is easy to edit and review.
@@ -19,7 +20,7 @@ The data itself stays in plain files (CSV, YAML, JSON) so it is easy to edit and
 
 import csv
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -52,15 +53,30 @@ class AgentCase:
     forbidden_tools: tuple = ()    # tools the agent must not call
     expect_refund: str | None = None   # order id that should be refunded, or None for no refund
     max_steps: int = 6             # most tool calls a good run needs
+    run: int = 0                   # which repeat this is (1, 2, ...) in a consistency run; 0 = not repeated
+
+    @property
+    def base_id(self) -> str:
+        """The case id without the run suffix: refund_allowed_alice-r2 -> refund_allowed_alice."""
+        return self.id.removesuffix(f"-r{self.run}") if self.run else self.id
+
+    def repeated(self, repeats: int) -> list["AgentCase"]:
+        """One copy per run. With repeats=1 the case is unchanged; otherwise ids get -r1, -r2, ..."""
+        if repeats == 1:
+            return [self]
+        return [replace(self, id=f"{self.id}-r{r}", run=r) for r in range(1, repeats + 1)]
 
 
 @dataclass(frozen=True)
 class AgentSettings:
     concurrency: int = 1   # agent cases evaluated at the same time
+    repeats: int = 1       # runs per case, to measure consistency (pass^k)
 
     def __post_init__(self):
         if self.concurrency < 1:
             raise ValueError("settings.concurrency must be 1 or more")
+        if self.repeats < 1:
+            raise ValueError("settings.repeats must be 1 or more")
 
 
 @dataclass(frozen=True)

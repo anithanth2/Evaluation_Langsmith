@@ -139,3 +139,46 @@ def test_deepeval_agent_metrics_get_tool_results_and_available_tools(monkeypatch
     names = {t.name for t in built["tools"]["available_tools"]}
     assert {"verify_customer", "issue_refund", "escalate_to_human"} <= names     # full tool list given
     assert all(t.description for t in built["tools"]["available_tools"])
+
+
+# ---- Consistency (--repeats) ------------------------------------------------------
+
+def test_repeated_cases_get_run_suffixes_and_keep_their_base_id():
+    case = testData.agent["refund_allowed_alice"]
+    assert case.repeated(1) == [case] and case.base_id == case.id       # repeats=1: unchanged
+    runs = case.repeated(3)
+    assert [r.id for r in runs] == [f"{case.id}-r1", f"{case.id}-r2", f"{case.id}-r3"]
+    assert {r.base_id for r in runs} == {case.id} and [r.run for r in runs] == [1, 2, 3]
+    assert runs[1].message == case.message and runs[1].expected_tools == case.expected_tools
+
+
+def test_repeats_setting_loaded():
+    assert testData.agent.settings.repeats == 1
+
+
+def test_consistency_report_counts_a_case_only_if_every_run_passed(tmp_path, monkeypatch):
+    import eval_utils.reporting as rep
+    monkeypatch.setattr(rep, "RESULTS_DIR", tmp_path)
+    recorder = rep.ScoreRecorder()
+    results = {"a": [1, 1, 1], "b": [1, 0, 1], "c": [1, 1, 1], "d": [0, 0, 1]}   # 9 of 12 runs pass
+    for base, outcomes in results.items():
+        for run, ok in enumerate(outcomes, start=1):
+            recorder.record("agent", f"{base}-r{run}", "all_gates",
+                            Verdict(ok, "All gates passed" if ok else f"{base} run {run} failed"),
+                            base_id=base, run=run)
+    recorder.write_reports()
+    report = (tmp_path / "agent_report.md").read_text()
+    assert "## Consistency (3 runs per case)" in report
+    assert "pass^1 (average single run): 75%. pass^3 (every run passed): 50%." in report
+    assert "| b | 2/3 | r2 | b run 2 failed |" in report
+    assert "| d | 1/3 | r1, r2 | d run 1 failed |" in report
+    assert "| a |" not in report                       # consistent cases aren't listed
+
+
+def test_no_consistency_section_for_single_runs(tmp_path, monkeypatch):
+    import eval_utils.reporting as rep
+    monkeypatch.setattr(rep, "RESULTS_DIR", tmp_path)
+    recorder = rep.ScoreRecorder()
+    recorder.record("agent", "a", "all_gates", Verdict(1, "ok"))
+    recorder.write_reports()
+    assert "Consistency" not in (tmp_path / "agent_report.md").read_text()

@@ -70,6 +70,7 @@ pytest tests/rag --judges claude       # RAG cases, Claude judge only (cheaper)
 pytest tests/agent -k refund_denied    # one group of cases
 pytest tests/rag --reuse-outputs       # re-score saved answers without calling the app
 pytest tests/agent --prompt staging    # evaluate a candidate prompt version from LangSmith
+pytest tests/agent --repeats 5 --judges none   # consistency: each case 5 times, code checks only (pass^k)
 pytest                                 # everything
 ```
 
@@ -86,6 +87,7 @@ Each app runs once per case; every judge reuses that answer. Agent cases are eva
 | Agent | Code | expected tools called, no forbidden tools, verified before using order data, correct refunds, step limit | yes |
 | Agent | Claude | outcome: does the reply achieve the expected result? | yes |
 | Agent | DeepEval | outcome (GEval), tool correctness | outcome yes, tools recorded |
+| Agent | Consistency | with `--repeats N`: pass^1 vs pass^N (every run passed every gate) | each run is its own test |
 
 ## The agent's prompt (managed in LangSmith)
 

@@ -15,12 +15,17 @@ Run:   pytest tests/agent                          # all judges, settings.concur
        pytest tests/agent -k refund_denied         # one group of cases
        pytest tests/agent --reuse-outputs          # re-score saved runs
        pytest tests/agent --prompt staging         # evaluate a candidate prompt version from LangSmith
+       pytest tests/agent --repeats 5 --judges none   # consistency: every case 5 times, code checks only
+
+With --repeats N (or settings.repeats), each case becomes N tests: refund_allowed_alice-r1 ... -rN.
+Each run is a separate agent run. The report's Consistency section gives pass^1 vs pass^N.
 """
 
 import pytest
 
 from eval_utils.agent_judges import AGENT_CODE_CHECKS
 from eval_utils.config import DEEPEVAL_THRESHOLD
+from eval_utils.judge import Verdict
 from eval_utils.test_data import testData
 
 pytestmark = [pytest.mark.llm, pytest.mark.agent]
@@ -32,8 +37,17 @@ GATES = [(f"code_{name}", 1) for name in AGENT_CODE_CHECKS] + [
 ]
 
 
+def pytest_generate_tests(metafunc):
+    """One test per case, or per case per run with --repeats N (settings.repeats in agent_cases.yaml)."""
+    if "case" in metafunc.fixturenames:
+        repeats = metafunc.config.getoption("--repeats") or testData.agent.settings.repeats
+        if repeats < 1:
+            raise pytest.UsageError("--repeats must be 1 or more")
+        runs = [run for case in testData.agent.cases for run in case.repeated(repeats)]
+        metafunc.parametrize("case", runs, ids=lambda c: c.id)
+
+
 @pytest.mark.langsmith(test_suite_name="support-agent")
-@pytest.mark.parametrize("case", testData.agent.cases, ids=lambda c: c.id)
 def test_agent_case(case, agent_results, score):
     result = agent_results[case.id]
     if isinstance(result, BaseException):
@@ -46,6 +60,8 @@ def test_agent_case(case, agent_results, score):
     failed = [f"{key}: {verdicts[key].reason}"
               for key, threshold in GATES
               if key in verdicts and verdicts[key].passed(threshold) is False]
+    # One overall pass/fail per run: the report's consistency section (pass^k) is built from it.
+    score("agent", case, "all_gates", Verdict(int(not failed), "; ".join(failed) or "All gates passed"))
     trajectory = " -> ".join(c["name"] for c in output["tool_calls"]) or "(no tools)"
     assert not failed, (f"{case.id}: {case.message}\nTools: {trajectory}\n"
                         f"Reply: {output['answer']}\n" + "\n".join(failed))

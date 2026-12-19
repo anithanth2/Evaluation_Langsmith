@@ -12,8 +12,9 @@ Fixtures:
 
 Options:
   --reuse-outputs        reuse answers saved by an earlier run instead of calling the apps
-  --judges claude        run only some judges (claude, deepeval)
+  --judges claude        run only some judges (claude, deepeval), or none: code checks only
   --concurrency N        agent cases to evaluate at once (default: settings.concurrency in agent_cases.yaml)
+  --repeats N            run each agent case N times to measure consistency (default: settings.repeats)
   --prompt REF           agent prompt version to evaluate: a tag (staging), a commit
                          (support-agent-system:1a2b3c4d) or local (default: AGENT_PROMPT, else prod)
 """
@@ -44,7 +45,11 @@ def pytest_addoption(parser):
     group.addoption("--reuse-outputs", action="store_true",
                     help="reuse app answers saved in results/ instead of calling the apps again")
     group.addoption("--judges", default=",".join(DEFAULT_JUDGES),
-                    help="comma-separated judges to run: claude, deepeval (default: both)")
+                    help="comma-separated judges to run: claude, deepeval (default: both), "
+                         "or none for code checks only")
+    group.addoption("--repeats", type=int, default=None,
+                    help="run each agent case N times to measure consistency, pass^k "
+                         "(default: settings.repeats in test_data/agent_cases.yaml)")
     group.addoption("--concurrency", type=int, default=None,
                     help="agent cases to evaluate at once (default: settings.concurrency in test_data/agent_cases.yaml)")
     group.addoption("--prompt", default=None,
@@ -61,10 +66,13 @@ def testData():
 
 @pytest.fixture(scope="session")
 def judges(pytestconfig) -> set[str]:
-    chosen = {j.strip() for j in pytestconfig.getoption("--judges").split(",") if j.strip()}
+    raw = pytestconfig.getoption("--judges").strip()
+    if raw == "none":
+        return set()   # code checks only: the cheapest run, e.g. for consistency (--repeats)
+    chosen = {j.strip() for j in raw.split(",") if j.strip()}
     unknown = chosen - set(DEFAULT_JUDGES)
     if unknown:
-        raise pytest.UsageError(f"Unknown judges: {unknown}. Choose from {DEFAULT_JUDGES}")
+        raise pytest.UsageError(f"Unknown judges: {unknown}. Choose from {DEFAULT_JUDGES}, or none")
     return chosen
 
 
@@ -238,7 +246,8 @@ def _log_to_langsmith(key: str, verdict: Verdict) -> None:
 def score():
     """score(app, case, key, verdict): keep it for the report and send it to LangSmith."""
     def _score(app: str, case, key: str, verdict: Verdict) -> Verdict:
-        _recorder.record(app, case.id, key, verdict, getattr(case, "category", ""))
+        _recorder.record(app, case.id, key, verdict, getattr(case, "category", ""),
+                         base_id=getattr(case, "base_id", case.id), run=getattr(case, "run", 0))
         _log_to_langsmith(key, verdict)
         return verdict
     return _score

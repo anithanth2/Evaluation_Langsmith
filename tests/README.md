@@ -70,15 +70,17 @@ Never commit `.env`. It is in `.gitignore`.
 ```yaml
 settings:
   concurrency: 4   # agent cases evaluated at the same time (agent run + judges)
+  repeats: 1       # runs per case, to measure consistency (pass^k)
 ```
 
 | Setting | Default | What it controls |
 |---|---|---|
 | `settings.concurrency` | `4` | How many agent cases are evaluated at once. `1` runs them one after another. Lower it if you hit API rate limits. Tests can read it as `testData.agent.settings.concurrency`. |
+| `settings.repeats` | `1` | How many times each agent case runs. Above 1, each case becomes several tests (`refund_allowed_alice-r1`, `-r2`, ...) and the report adds a consistency section. Usually left at 1, with `--repeats N` used for a consistency run. |
 
 `settings` apply to the whole run. `defaults` are copied into every case unless the case sets its own value.
 
-The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/rag_app.py`, and `MODEL` and `SYSTEM_PROMPT` in `apps/agent/support_agent.py`.
+The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/rag_app.py`, and `MODEL` in `apps/agent/support_agent.py`. The agent's prompt is managed in LangSmith (see the main README).
 
 ### pytest settings (`pytest.ini`)
 
@@ -96,7 +98,8 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 
 | Option | What it does |
 |---|---|
-| `--judges claude` | Run only the Claude judge. Also `deepeval`, or `claude,deepeval` (the default). |
+| `--judges claude` | Run only the Claude judge. Also `deepeval`, `claude,deepeval` (the default), or `none` for code checks only (agent tests; the cheapest run). |
+| `--repeats N` | Run each agent case N times to measure consistency, overriding `settings.repeats` |
 | `--reuse-outputs` | Re-score answers saved by an earlier run instead of calling the apps again |
 | `--concurrency N` | Evaluate N agent cases at once for this run, overriding `settings.concurrency` |
 | `--prompt REF` | The agent prompt version to evaluate: a LangSmith tag (`staging`), a commit, or `local` for `apps/agent/prompts/system.txt`. Overrides `AGENT_PROMPT`. It must load, or the run stops. |
@@ -125,6 +128,7 @@ pytest tests/agent --concurrency 8         # 8 agent cases at a time for this ru
 pytest tests/agent --concurrency 1         # one at a time (easier to read when debugging)
 pytest tests/agent --prompt staging        # evaluate the prompt version tagged staging in LangSmith
 pytest tests/agent --prompt local          # evaluate apps/agent/prompts/system.txt, no LangSmith call
+pytest tests/agent --repeats 5 --judges none   # consistency: each case 5 times, code checks only
 pytest tests/agent -x                      # stop at the first failure
 pytest tests/agent -v                      # one line per test
 pytest tests/agent --lf                    # re-run only the tests that failed last time
@@ -158,6 +162,7 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 - **Agent case:** 1 Claude judge call, plus DeepEval outcome and tool correctness.
 - **Cheaper runs:** `--judges claude`, `-k` to pick cases, or `--reuse-outputs` to skip the apps.
 - **Faster agent runs:** `settings.concurrency` (default 4) evaluates several cases at once, about 3 to 4 times faster than one at a time. It doesn't change the cost: the same calls are made, just in parallel.
+- **Consistency runs:** `--repeats 5` multiplies the agent runs by 5 (100 for 20 cases). With `--judges none` only the agent is called, which keeps it cheap: about 1 to 2 minutes at 4 at a time.
 - **First RAG run:** builds the docs index, which takes a few minutes. Later runs load `resources/langsmith_docs_v2.parquet`.
 
 ## 4. What each test checks

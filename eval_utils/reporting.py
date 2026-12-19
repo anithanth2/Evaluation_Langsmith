@@ -2,7 +2,8 @@
 
 For each app it writes:
   results/<app>_scores.csv   one row per case, one column per judge (plus reasons)
-  results/<app>_report.md    averages, pass rates, judge agreement (Cohen's kappa), disagreements
+  results/<app>_report.md    averages, pass rates, judge agreement (Cohen's kappa), disagreements,
+                             and consistency (pass^k) when cases were run several times (--repeats)
 """
 
 from collections import defaultdict
@@ -11,6 +12,9 @@ import pandas as pd
 
 from eval_utils.config import DEEPEVAL_THRESHOLD, RESULTS_DIR
 from eval_utils.judge import Verdict
+
+# Columns that describe a row rather than score it.
+INFO_COLUMNS = ("id", "category", "base_id", "run")
 
 # Judges that measure the same thing, compared in the report: (label, judge A, judge B).
 AGREEMENT_PAIRS = {
@@ -64,18 +68,21 @@ class ScoreRecorder:
         if line not in self._notes[app]:
             self._notes[app].append(line)
 
-    def record(self, app: str, case_id: str, key: str, verdict: Verdict, category: str = "") -> None:
+    def record(self, app: str, case_id: str, key: str, verdict: Verdict, category: str = "",
+               base_id: str | None = None, run: int = 0) -> None:
+        """base_id and run: for repeated cases (refund_allowed_alice-r2 -> refund_allowed_alice, run 2)."""
         row = self._rows[(app, case_id)]
-        row.update({"id": case_id, "category": category, key: verdict.score, f"{key}_reason": verdict.reason})
+        row.update({"id": case_id, "category": category, "base_id": base_id or case_id, "run": run,
+                    key: verdict.score, f"{key}_reason": verdict.reason})
 
     def apps(self) -> list[str]:
         return sorted({app for app, _ in self._rows})
 
     def frame(self, app: str) -> pd.DataFrame:
         rows = [r for (a, _), r in self._rows.items() if a == app]
-        df = pd.DataFrame(rows).sort_values("id")
-        scores = [c for c in df.columns if c not in ("id", "category") and not c.endswith("_reason")]
-        return df[["id", "category"] + scores + [f"{c}_reason" for c in scores]]
+        df = pd.DataFrame(rows).sort_values(["base_id", "run", "id"])
+        scores = [c for c in df.columns if c not in INFO_COLUMNS and not c.endswith("_reason")]
+        return df[list(INFO_COLUMNS) + scores + [f"{c}_reason" for c in scores]]
 
     def write_reports(self) -> list[str]:
         """Write CSV + markdown per app. Returns summary lines for the terminal."""
@@ -91,7 +98,7 @@ class ScoreRecorder:
         return lines
 
     def _report(self, app: str, df: pd.DataFrame) -> tuple[str, list[str]]:
-        score_cols = [c for c in df.columns if c not in ("id", "category") and not c.endswith("_reason")]
+        score_cols = [c for c in df.columns if c not in INFO_COLUMNS and not c.endswith("_reason")]
         stats = []
         for col in score_cols:
             p = _as_pass(col, df[col])
@@ -124,4 +131,36 @@ class ScoreRecorder:
                          "A judge that passes everything gets kappa 0 even at high agreement.\n",
                          f"## Disagreements ({len(dis_rows)})\n",
                          _md_table(pd.DataFrame(dis_rows).fillna("")) if dis_rows else "None.", ""]
+        consistency, consistency_summary = _consistency(df)
+        sections += consistency
+        summary += consistency_summary
         return "\n".join(sections), summary
+
+
+def _consistency(df: pd.DataFrame) -> tuple[list[str], list[str]]:
+    """pass^k: a case counts only if ALL its runs passed every gate (the all_gates column)."""
+    if "all_gates" not in df or df["run"].max() < 1:
+        return [], []
+    passed = pd.to_numeric(df["all_gates"], errors="coerce")
+    groups = df.assign(passed=passed).groupby("base_id", sort=True)
+    k = int(groups.size().max())
+    pass_1 = passed.mean()                                   # average single run
+    pass_k = groups["passed"].apply(lambda p: bool((p == 1).all())).mean()   # every run passed
+    rows = []
+    for base_id, g in groups:
+        if (g["passed"] == 1).all():
+            continue
+        failing = g[g["passed"] != 1]
+        rows.append({"Case": base_id, "Passed": f"{int((g['passed'] == 1).sum())}/{len(g)}",
+                     "Failing runs": ", ".join(f"r{r}" for r in failing["run"]),
+                     "First failure": str(failing["all_gates_reason"].iloc[0])[:150]})
+    sections = [f"## Consistency ({k} runs per case)\n",
+                f"pass^1 (average single run): {pass_1:.0%}. pass^{k} (every run passed): {pass_k:.0%}.\n",
+                "A case counts toward pass^k only if all its runs passed every gate. "
+                "The gap between the two numbers is how much a single run overstates reliability. "
+                "Below: every case that failed at least one run (0/k is a consistent failure, "
+                "anything between 0 and k is a flaky case).\n",
+                _md_table(pd.DataFrame(rows)) if rows else f"Every case passed all {k} runs.", ""]
+    summary = [f"  consistency: pass^1 {pass_1:.0%}, pass^{k} {pass_k:.0%}"
+               + (f"  ({len(rows)} case(s) failed at least one run)" if rows else "")]
+    return sections, summary

@@ -12,6 +12,8 @@ settings:
   concurrency: 4   # cases evaluated at the same time (agent run + judges). 1 = one after another.
                    # Override for one run: pytest tests/agent --concurrency 8
                    # Lower it if you hit API rate limits.
+  repeats: 1       # runs per case, to measure consistency (pass^k). 1 = each case once.
+                   # For one run: pytest tests/agent --repeats 5 --judges none
 
 # Values every case gets unless the case sets its own.
 defaults:

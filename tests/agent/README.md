@@ -128,6 +128,20 @@ They run on every case, cost nothing, and give the same result every time. They'
 - **Why it's recorded, not gated:** `code_tool_selection` already checks the expected tools exactly. The selection part is a different signal: it can flag an unnecessary or poorly chosen tool that the exact check allows.
 - **Not applicable** to cases with no expected tools.
 
+### Consistency (`all_gates`, and pass^k with `--repeats`)
+
+Every run also gets `all_gates`: 1 if it passed every gate, 0 otherwise, with the failed gates as the reason. On its own, its pass rate is the share of cases that passed.
+
+The agent isn't deterministic, so one passing run doesn't prove it passes reliably. `pytest tests/agent --repeats 5` runs every case 5 times, each as its own test (`refund_allowed_alice-r1` to `-r5`) with its own agent run. The report then adds a **Consistency** section:
+
+- **pass^1:** the average single-run pass rate.
+- **pass^k:** the share of cases where **every** run passed. This is the number that matters for an agent talking to customers: a case that passes 4 runs in 5 fails one customer in 5.
+- **A table** of every case that failed at least one run. `0/5` is a consistent failure (a real bug or a wrong expectation); anything between, such as `3/5`, is a flaky case, usually an unclear prompt rule or tool description.
+
+`--judges none` runs only the code checks, which makes consistency runs cheap. Add judges back (`--judges claude`) to check the replies' consistency too.
+
+(pass^k is different from pass@k, "at least one of k runs passed", which suits tasks where you can retry and keep the best answer.)
+
 ## Summary table
 
 | Metric | Judge | Part | Gate |
@@ -152,7 +166,6 @@ Where the code check and DeepEval disagree, the code check is right by definitio
 ## Not covered yet
 
 - **Multi-turn conversations:** for example, the customer gives the email in a second message. Every case today is a single message.
-- **Consistency:** running each case 3 to 5 times. Agents aren't deterministic, so passing once doesn't mean passing reliably.
 - **Tool argument accuracy:** checking the agent passed the right order id and email, not only the right tool name.
 - **Tool order beyond verification:** for example, eligibility checked before the refund. Today only verify-before-sensitive is enforced, and `issue_refund` itself re-checks eligibility.
 - **Latency and token cost per case.**
