@@ -97,3 +97,45 @@ def test_run_parallel_gives_each_case_its_own_context():
 
 def test_concurrency_setting_loaded(testData):
     assert testData.agent.settings.concurrency >= 1
+
+
+# ---- "Facts only from tools" and DeepEval inputs (no LLM calls) ------------------------
+
+def test_agent_prompt_forbids_details_not_from_tools():
+    # The local copy of the prompt (the fallback, and what `prompts push` uploads).
+    from apps.agent.prompts import local_prompt
+    assert "Only state facts that come from tool results" in local_prompt().text()
+
+
+def test_outcome_judge_sees_tool_results_and_strict_rule(monkeypatch):
+    import eval_utils.agent_judges as aj
+    seen = {}
+    monkeypatch.setattr(aj, "judge", lambda prompt: seen.setdefault("prompt", prompt) and Verdict(1, ""))
+    aj.outcome(testData.agent["refund_allowed_alice"], GOOD_REFUND)
+    assert "Refund of $59.99 issued" in seen["prompt"]          # tool results are shown
+    assert "payment method" in seen["prompt"]                    # the stricter rule is applied
+
+
+def test_deepeval_agent_metrics_get_tool_results_and_available_tools(monkeypatch):
+    pytest.importorskip("deepeval")
+    import eval_utils.deepeval_metrics as dm
+    built, measured = {}, []
+
+    def recorder(name):
+        def make(*args, **kwargs):
+            built[name] = kwargs
+            return name
+        return make
+
+    monkeypatch.setattr(dm, "_model", lambda: None)
+    monkeypatch.setattr(dm, "GEval", recorder("geval"))
+    monkeypatch.setattr(dm, "ToolCorrectnessMetric", recorder("tools"))
+    monkeypatch.setattr(dm, "_measure", lambda metric, tc: measured.append(tc) or Verdict(1.0, ""))
+
+    dm.agent_metrics(testData.agent["refund_allowed_alice"], GOOD_REFUND)
+    tc = measured[0]
+    assert any("Refund of $59.99 issued" in c for c in tc.context)              # judge sees tool results
+    assert dm.Params.CONTEXT in built["geval"]["evaluation_params"]
+    names = {t.name for t in built["tools"]["available_tools"]}
+    assert {"verify_customer", "issue_refund", "escalate_to_human"} <= names     # full tool list given
+    assert all(t.description for t in built["tools"]["available_tools"])

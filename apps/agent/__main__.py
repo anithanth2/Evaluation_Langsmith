@@ -3,6 +3,8 @@
 Shows every tool the agent called (its trajectory), its reply, and any refunds or tickets.
 Like the real app, it COMMITS its changes: a refund here stays in the database.
 Put the seed data back with:  python -m apps.agent.db reset
+The prompt version comes from AGENT_PROMPT (default support-agent-system:prod), e.g.
+    AGENT_PROMPT=staging python -m apps.agent "..."
 """
 
 import os
@@ -25,6 +27,7 @@ from apps.agent.support_agent import run_agent  # noqa: E402
 message = " ".join(sys.argv[1:]) or "Hi, I'd like a refund for order A1001. My email is alice@example.com."
 result = run_agent(message)
 
+print(f"\nPrompt: {result['prompt_source']} ({result['prompt_commit'] or 'apps/agent/prompts/system.txt'})")
 print(f"\nCustomer: {message}\n\nTool calls:")
 for i, call in enumerate(result["tool_calls"], start=1):
     args = ", ".join(f"{k}={v!r}" for k, v in call["args"].items())

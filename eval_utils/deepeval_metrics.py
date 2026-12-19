@@ -84,22 +84,45 @@ def rag_metrics(case: RagCase, output: dict) -> dict[str, Verdict]:
 
 # ---- Agent -------------------------------------------------------------------
 
+AGENT_OUTCOME_CRITERIA = (
+    "Judge whether the actual output achieves the expected outcome. Wording can differ, but the facts and "
+    "the action taken must match. The context holds the results of the tools the agent called: every "
+    "specific fact in the actual output (amounts, dates, timelines, payment methods, policy terms) must come "
+    "from that context. Penalize any specific detail that the context doesn't contain."
+)
+
+
+def _available_tools() -> list[ToolCall]:
+    """Every tool the agent could have called, with the description the agent sees."""
+    from apps.agent.tools import ALL_TOOLS  # imported here so the RAG tests don't need the agent
+    return [ToolCall(name=t.name, description=t.description) for t in ALL_TOOLS]
+
+
 def agent_metrics(case: AgentCase, output: dict) -> dict[str, Verdict]:
+    tool_results = [f"{c['name']}({c['args']}) -> {c.get('output', '')}" for c in output["tool_calls"]]
     tc = LLMTestCase(
         input=case.message,
         actual_output=output["answer"],
         expected_output=case.expected_outcome,
+        context=tool_results or ["(the agent called no tools)"],
         tools_called=[ToolCall(name=c["name"], input_parameters=c["args"], output=c.get("output"))
                       for c in output["tool_calls"]],
         expected_tools=[ToolCall(name=t) for t in case.expected_tools],
     )
-    results = {
-        "outcome": _measure(_correctness_geval(
-            "Judge whether the actual output achieves the expected outcome. Wording can differ, "
-            "but the facts and the action taken must match."), tc),
-    }
+    outcome = GEval(
+        name="outcome",
+        criteria=AGENT_OUTCOME_CRITERIA,
+        evaluation_params=[Params.INPUT, Params.ACTUAL_OUTPUT, Params.EXPECTED_OUTPUT, Params.CONTEXT],
+        threshold=DEEPEVAL_THRESHOLD,
+        model=_model(),
+        async_mode=False,
+    )
+    results = {"outcome": _measure(outcome, tc)}
+    # With available_tools, DeepEval also has a model judge whether the agent picked the best tools
+    # from everything it could use; the score is the lower of that and the expected-tools comparison.
     results["tool_correctness"] = (
-        _measure(ToolCorrectnessMetric(threshold=DEEPEVAL_THRESHOLD, model=_model(), async_mode=False), tc)
+        _measure(ToolCorrectnessMetric(available_tools=_available_tools(), threshold=DEEPEVAL_THRESHOLD,
+                                       model=_model(), async_mode=False), tc)
         if case.expected_tools else NOT_APPLICABLE
     )
     return results

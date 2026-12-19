@@ -14,7 +14,7 @@ pyarrow
 python-dotenv
 psycopg[binary]
 # Evaluation framework
-langsmith[pytest]
+langsmith[pytest]>=0.7
 deepeval>=4.3
 pytest
 pyyaml

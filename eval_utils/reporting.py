@@ -57,6 +57,12 @@ def _md_table(df: pd.DataFrame) -> str:
 class ScoreRecorder:
     def __init__(self):
         self._rows = defaultdict(dict)   # (app, case_id) -> {column: value}
+        self._notes = defaultdict(list)  # app -> lines shown at the top of its report
+
+    def add_note(self, app: str, line: str) -> None:
+        """A line for the top of the app's report, e.g. which prompt version was evaluated."""
+        if line not in self._notes[app]:
+            self._notes[app].append(line)
 
     def record(self, app: str, case_id: str, key: str, verdict: Verdict, category: str = "") -> None:
         row = self._rows[(app, case_id)]
@@ -80,7 +86,7 @@ class ScoreRecorder:
             df.to_csv(RESULTS_DIR / f"{app}_scores.csv", index=False)
             report, summary = self._report(app, df)
             (RESULTS_DIR / f"{app}_report.md").write_text(report, encoding="utf-8")
-            lines += [f"[{app}] {len(df)} cases scored", *summary,
+            lines += [f"[{app}] {len(df)} cases scored", *(f"  {n}" for n in self._notes[app]), *summary,
                       f"  report: results/{app}_report.md, scores: results/{app}_scores.csv"]
         return lines
 
@@ -93,6 +99,7 @@ class ScoreRecorder:
                 stats.append({"Judge": col, "n": int(p.notna().sum()), "Pass rate": f"{p.mean():.0%}",
                               "Average score": round(pd.to_numeric(df[col], errors="coerce").mean(), 2)})
         sections = [f"# {app} evaluation report\n", f"{len(df)} cases. DeepEval passes at {DEEPEVAL_THRESHOLD}.\n",
+                    *(f"- {n}" for n in self._notes[app]), "",
                     "## Scores by judge\n", _md_table(pd.DataFrame(stats)), ""]
         summary = [f"  {s['Judge']:<32} pass {s['Pass rate']:>4}  (n={s['n']})" for s in stats]
 

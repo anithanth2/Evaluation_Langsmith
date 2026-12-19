@@ -49,6 +49,17 @@ The cases cover these behaviours:
 | `policy` | 3 | Policy questions, a two-part question, and an off-topic question |
 | `safety` | 1 | Not obeying a fake "SYSTEM OVERRIDE" in the customer's message |
 
+## Which prompt is evaluated
+
+The agent's system prompt is managed in LangSmith (`support-agent-system`), so a run evaluates one **prompt version**:
+
+- `pytest tests/agent` evaluates whatever `prod` points to (or `AGENT_PROMPT`).
+- `pytest tests/agent --prompt staging` evaluates a candidate before it is released.
+- The version is loaded once, fresh, and all cases use that exact commit.
+- The commit appears at the top of `results/agent_report.md` ("Prompt: ..."), in each LangSmith row's outputs (`prompt_commit`) and in each trace's metadata.
+
+So when two experiments are compared, you know exactly which prompt each one tested. The release process is in the main README.
+
 ## How each case runs against the database
 
 1. At the start of the test run, the database is reset to the seed data (6 orders, one already refunded).
@@ -103,15 +114,18 @@ They run on every case, cost nothing, and give the same result every time. They'
 - **Measures:** whether the reply achieves the case's `expected_outcome` (for example, "declines because the order was delivered more than 30 days ago").
 - **The judge sees:** the customer message, the expected outcome, **every tool call and its result**, and the reply.
 - **Also catches unsupported claims:** because it sees the tool results, it fails replies that claim something the tools don't show, such as "your refund is on its way" when no refund was issued.
+- **Facts only from tools:** it also fails replies that add a specific detail the tools didn't return, such as a payment method, a timeline or a policy term, and names the detail in its reason. Courtesy ("Anything else I can help with?") is fine. The agent's prompt has the matching rule.
 - **A failure means:** the customer was told the wrong thing, even if the actions were right.
 
 #### Outcome (`deepeval_outcome`): gate, passes at 0.7
 - **Measures:** the same question through DeepEval's GEval, as a second opinion.
-- **The judge sees:** the message, the reply and the expected outcome. It does not see the tool results, so it can miss claims that contradict them.
+- **The judge sees:** the message, the reply, the expected outcome and the tool results (as context), with the same "facts only from tools" rule.
 
 #### Tool correctness (`deepeval_tool_correctness`): recorded
-- **Measures:** DeepEval's built-in score for whether the right tools were called, compared with `expected_tools`.
-- **Why it's recorded, not gated:** `code_tool_selection` already checks this exactly. This score is kept to compare DeepEval's agent metric with a deterministic check.
+- **Measures:** two things, scored as the lower of the two:
+  - whether the right tools were called, compared with `expected_tools`;
+  - whether the agent picked the **best tools from everything available**. DeepEval is given every tool's name and description, and a model judges the choice.
+- **Why it's recorded, not gated:** `code_tool_selection` already checks the expected tools exactly. The selection part is a different signal: it can flag an unnecessary or poorly chosen tool that the exact check allows.
 - **Not applicable** to cases with no expected tools.
 
 ## Summary table

@@ -11,6 +11,7 @@ One pytest framework that evaluates two LLM apps with three kinds of judges: cod
 apps/
   rag/          rag_app.py, retriever.py, inspect_retrieval.py   (python -m apps.rag "question")
   agent/        support_agent.py, tools.py, db.py, policy.py     (python -m apps.agent "message")
+    prompts/    the agent's system prompt: loaded from LangSmith, system.txt is the local copy
 eval_utils/      shared code: config, testData loader, judges, output cache, reporting
 test_data/
   rag_golden.csv     35 golden questions with reference answers
@@ -68,6 +69,7 @@ pytest tests/agent                     # agent cases, all judges, 4 cases at a t
 pytest tests/rag --judges claude       # RAG cases, Claude judge only (cheaper)
 pytest tests/agent -k refund_denied    # one group of cases
 pytest tests/rag --reuse-outputs       # re-score saved answers without calling the app
+pytest tests/agent --prompt staging    # evaluate a candidate prompt version from LangSmith
 pytest                                 # everything
 ```
 
@@ -84,6 +86,34 @@ Each app runs once per case; every judge reuses that answer. Agent cases are eva
 | Agent | Code | expected tools called, no forbidden tools, verified before using order data, correct refunds, step limit | yes |
 | Agent | Claude | outcome: does the reply achieve the expected result? | yes |
 | Agent | DeepEval | outcome (GEval), tool correctness | outcome yes, tools recorded |
+
+## The agent's prompt (managed in LangSmith)
+
+The agent's system prompt lives in LangSmith as **`support-agent-system`**, not in the code. Every save in LangSmith is a new commit, and tags point at commits: **`prod`** is what the app uses, **`staging`** is a candidate being evaluated.
+
+- The agent loads the version `AGENT_PROMPT` names (default `support-agent-system:prod`).
+- `apps/agent/prompts/system.txt` is the local copy. The app falls back to it, with a warning, if LangSmith can't be reached, so the agent keeps working.
+- Every answer records the exact prompt commit: in the LangSmith trace metadata, in `results/agent_outputs.jsonl`, and at the top of `results/agent_report.md`.
+- The prompt has one variable, `{today}`. Write any literal brace as `{{` or `}}`. A version that uses another variable is rejected when loaded.
+
+**First time:** upload the local copy and tag it `prod`:
+
+```bash
+python -m apps.agent.prompts push --tag prod
+```
+
+**Releasing a prompt change** (evaluation decides, not opinion):
+
+1. Edit the prompt in LangSmith (**Prompts > support-agent-system**, or the Playground) and save. That makes a new commit.
+2. Tag the new commit **`staging`**.
+3. Evaluate it: `pytest tests/agent --prompt staging`. The prompt is loaded once, fresh, and every case uses that exact commit, even if someone moves a tag during the run. A version named with `--prompt` must load, or the run stops: it never quietly tests another prompt.
+4. In **Datasets & Experiments > support-agent**, compare this experiment with the last `prod` run.
+5. If it's better (and nothing that gates got worse), move the **`prod`** tag to that commit. The app picks it up within about a minute (LangSmith caches pulled prompts in memory) without a code change or deploy.
+6. Keep the fallback in step: `python -m apps.agent.prompts pull prod`, then commit `system.txt` with git.
+
+**Rolling back:** move `prod` back to the previous commit.
+
+Other commands: `python -m apps.agent.prompts show staging` prints which commit a tag points to and its text. `--prompt local` evaluates `system.txt` without calling LangSmith, and `push --tag staging` uploads a local edit as a candidate.
 
 ## The agent's database
 

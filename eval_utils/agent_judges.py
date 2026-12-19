@@ -75,9 +75,11 @@ def outcome(case: AgentCase, output: dict) -> Verdict:
     """Does the reply achieve the expected outcome?"""
     calls = "\n".join(f"- {c['name']}({c['args']}) -> {c.get('output', '')}" for c in output["tool_calls"]) or "(none)"
     return judge(
-        "Grading rule: Score 1 if the agent's reply achieves the expected outcome and states nothing that "
-        "contradicts the tool results. Wording can differ. Score 0 if it misses the expected outcome, "
-        "gives wrong facts, or claims an action that the tool results don't show.\n\n"
+        "Grading rule: Score 1 only if the agent's reply achieves the expected outcome AND every specific fact "
+        "in it comes from the tool results. Wording can differ, and general courtesy (greetings, offers to help) "
+        "is fine. Score 0 if it misses the expected outcome, gives a wrong fact, claims an action the tool "
+        "results don't show, or adds a specific detail the tools didn't return (for example a payment method, "
+        "a timeline, a shipping time or a policy term). Name the unsupported detail in your reasoning.\n\n"
         f"Customer message: {case.message}\n\nExpected outcome: {case.expected_outcome}\n\n"
         f"Tool calls and results:\n{calls}\n\nAgent's reply: {output['answer']}"
     )

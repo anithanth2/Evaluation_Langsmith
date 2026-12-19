@@ -14,11 +14,14 @@ Options:
   --reuse-outputs        reuse answers saved by an earlier run instead of calling the apps
   --judges claude        run only some judges (claude, deepeval)
   --concurrency N        agent cases to evaluate at once (default: settings.concurrency in agent_cases.yaml)
+  --prompt REF           agent prompt version to evaluate: a tag (staging), a commit
+                         (support-agent-system:1a2b3c4d) or local (default: AGENT_PROMPT, else prod)
 """
 
 import os
 import threading
 import time
+import warnings
 
 import pytest
 from dotenv import load_dotenv
@@ -44,6 +47,9 @@ def pytest_addoption(parser):
                     help="comma-separated judges to run: claude, deepeval (default: both)")
     group.addoption("--concurrency", type=int, default=None,
                     help="agent cases to evaluate at once (default: settings.concurrency in test_data/agent_cases.yaml)")
+    group.addoption("--prompt", default=None,
+                    help="agent prompt version: a LangSmith tag (staging), commit, or 'local' "
+                         "(default: AGENT_PROMPT, else support-agent-system:prod)")
 
 
 # ---- Data and options ------------------------------------------------------
@@ -80,8 +86,39 @@ def agent_outputs(pytestconfig) -> OutputCache:
         _ensure_agent_db()  # only needed when the agent actually runs (not for reused outputs)
         from apps.agent.support_agent import run_agent
         # rollback=True: the run's refunds and tickets are undone, so every case sees the seed data.
-        return {"message": case.message, **run_agent(case.message, rollback=True)}
+        # Every case gets the same prompt object, resolved once: a tag moved mid-run changes nothing.
+        prompt = _agent_prompt(pytestconfig)
+        return {"message": case.message, **run_agent(case.message, rollback=True, prompt=prompt)}
     return OutputCache("agent", produce, reuse=pytestconfig.getoption("--reuse-outputs"))
+
+
+# ---- The agent's prompt version ----------------------------------------------------
+
+_prompt = None
+_prompt_lock = threading.Lock()
+
+
+def _agent_prompt(config):
+    """Load the prompt version to evaluate, once per run, fresh from LangSmith (no cache).
+
+    Named explicitly (--prompt or AGENT_PROMPT): it must load, or the run stops, so an evaluation
+    never quietly tests another prompt. Not named: support-agent-system:prod, falling back to the
+    local copy with a warning (e.g. before the prompt has been pushed to LangSmith).
+    """
+    global _prompt
+    from apps.agent.prompts import load_prompt
+    with _prompt_lock:
+        if _prompt is None:
+            ref = config.getoption("--prompt") or os.getenv("AGENT_PROMPT")
+            try:
+                _prompt = load_prompt(ref, strict=ref is not None, skip_cache=True)
+            except Exception as e:
+                pytest.exit(str(e), returncode=4)
+            if _prompt.source == "local" and _prompt.ref != "local":
+                warnings.warn(f"Agent prompt {_prompt.ref} could not be loaded from LangSmith; "
+                              "evaluating the local copy apps/agent/prompts/system.txt instead. "
+                              "Push it with: python -m apps.agent.prompts push --tag prod")
+    return _prompt
 
 
 # ---- The agent's database ----------------------------------------------------------
@@ -142,6 +179,7 @@ def agent_results(request, agent_outputs, judges, concurrency) -> dict:
         return {}
     if any(not agent_outputs.has(c) for c in cases):
         _ensure_agent_db()  # reset once, before any parallel run starts (skips if Postgres is down)
+        _agent_prompt(request.config)  # resolve the prompt version once, before the parallel run
 
     reporter = request.config.pluginmanager.get_plugin("terminalreporter")
     start = time.perf_counter()
@@ -161,7 +199,21 @@ def agent_results(request, agent_outputs, judges, concurrency) -> dict:
     )
     if reporter:
         reporter.write_line(f"Agent cases evaluated in {time.perf_counter() - start:.1f}s\n")
+    _note_prompt_versions(results)
     return results
+
+
+def _note_prompt_versions(results) -> None:
+    """Put the prompt version(s) behind the scored answers at the top of the agent report.
+    With --reuse-outputs these come from the saved answers, so they may differ from --prompt."""
+    from collections import Counter
+    versions = Counter(
+        (r[0].get("prompt_commit") or ("local file" if r[0].get("prompt_source") == "local" else "unknown (older run)"))
+        for r in results.values() if not isinstance(r, BaseException))
+    for version, n in versions.items():
+        _recorder.add_note("agent", f"Prompt: {version} ({n} case(s))")
+    if _prompt is not None and _prompt.source == "local" and _prompt.ref != "local":
+        _recorder.add_note("agent", f"WARNING: {_prompt.ref} was not found in LangSmith; the local copy was used")
 
 
 def _evaluate(case, agent_outputs, judges, evaluate_agent_case):

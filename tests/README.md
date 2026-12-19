@@ -26,6 +26,7 @@ cp .env.example .env               # then add your keys (see below)
 
 docker compose up -d               # start the agent's Postgres (needs Docker Desktop)
 python -m apps.agent.db reset      # create the tables and load the seed orders
+python -m apps.agent.prompts push --tag prod   # upload the agent's prompt to LangSmith (once)
 ```
 
 Check that you're on the right Python: `which python` should end in `.venv/bin/python`.
@@ -49,6 +50,7 @@ All of them should pass in about a second. If Postgres isn't running, the databa
 | `LANGSMITH_TRACING` | No | `true` traces every app call to LangSmith |
 | `LANGSMITH_PROJECT` | No | Tracing project for the RAG app (`rag-eval`) |
 | `AGENT_LANGSMITH_PROJECT` | No | Tracing project for the agent when run with `python -m apps.agent` (`support-agent`) |
+| `AGENT_PROMPT` | No | Which version of the agent's prompt to load from LangSmith: a tag (`staging`), a commit (`support-agent-system:1a2b3c4d`) or `local`. Default `support-agent-system:prod`. When set, it must load or the agent tests stop. |
 | `LANGSMITH_TEST_TRACKING` | No | Set to `false` to keep a test run local, with nothing sent to LangSmith |
 | `DATABASE_URL` | No | The agent's Postgres. Default `postgresql://agent:agent@localhost:5433/support`, which matches `docker-compose.yml` |
 | `ORDERS_PATH` | No | Seed the database from a different file than `test_data/orders.json` |
@@ -97,6 +99,7 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 | `--judges claude` | Run only the Claude judge. Also `deepeval`, or `claude,deepeval` (the default). |
 | `--reuse-outputs` | Re-score answers saved by an earlier run instead of calling the apps again |
 | `--concurrency N` | Evaluate N agent cases at once for this run, overriding `settings.concurrency` |
+| `--prompt REF` | The agent prompt version to evaluate: a LangSmith tag (`staging`), a commit, or `local` for `apps/agent/prompts/system.txt`. Overrides `AGENT_PROMPT`. It must load, or the run stops. |
 
 ## 3. Running the tests
 
@@ -120,6 +123,8 @@ LANGSMITH_TEST_TRACKING=false pytest tests/agent   # keep the run local
 
 pytest tests/agent --concurrency 8         # 8 agent cases at a time for this run
 pytest tests/agent --concurrency 1         # one at a time (easier to read when debugging)
+pytest tests/agent --prompt staging        # evaluate the prompt version tagged staging in LangSmith
+pytest tests/agent --prompt local          # evaluate apps/agent/prompts/system.txt, no LangSmith call
 pytest tests/agent -x                      # stop at the first failure
 pytest tests/agent -v                      # one line per test
 pytest tests/agent --lf                    # re-run only the tests that failed last time
@@ -130,6 +135,7 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 1. pytest builds one test per case from `testData` (one per golden question, one per agent case).
 2. The first time a case is needed, its app runs once and the answer is saved to `results/<app>_outputs.jsonl`. Every judge for that case reuses the saved answer.
    - Before the first agent run, the database is reset to the seed data, once per test run.
+   - The agent's prompt is loaded once from LangSmith (`--prompt`, else `AGENT_PROMPT`, else `prod`), skipping the cache, and every case uses that exact commit. With no version named and nothing in LangSmith yet, the local copy is used and the run shows a warning.
    - Each agent case runs in its own database transaction, which is **rolled back** afterwards. A refund issued in one case never affects the next, and every case sees the same 6 orders.
    - Agent cases are evaluated **up front, `settings.concurrency` at a time**. Each case's agent run and judges happen together, with progress lines like `[3/20] refund_allowed_alice: ok`. The tests then check the finished results, so the pass/fail rules, the report and LangSmith work exactly as before. Because each case has its own transaction, parallel cases can't see each other's refunds.
 3. Each judge scores the answer, and every score is recorded and sent to LangSmith.
@@ -143,6 +149,7 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 | You changed a judge prompt or a threshold | Yes: same answers, new scores |
 | You changed test data for the judges (for example an `expected_outcome`) | Yes |
 | You changed an app (prompt, model, `TOP_K`) or its data | **No**: the saved answers are stale |
+| You want to evaluate a different agent prompt version (`--prompt`) | **No**: `--reuse-outputs` scores the saved answers, whatever prompt made them. The report's "Prompt:" line shows which. |
 | First run, or answers missing for some cases | Either: missing answers are generated anyway |
 
 ### Cost and time
@@ -238,6 +245,7 @@ With `LANGSMITH_API_KEY` set and tracking on, each run becomes an experiment:
 1. Go to **Datasets & Experiments** and open the **`rag-golden`** or **`support-agent`** dataset.
 2. Each pytest run is one experiment. Every case is a row, and every judge is a feedback column. Click a cell to read the reason.
 3. Select two experiments and click **Compare** to see the effect of a change, for example `TOP_K` 4 vs 8.
+4. For the agent, each row's outputs include `prompt_commit`, and each trace has `prompt_ref`, `prompt_commit` and `prompt_source` in its metadata, so you can tell exactly which prompt version an experiment tested. The main README describes the prompt release process.
 
 ## 6. Adding or changing test cases
 
@@ -375,4 +383,8 @@ Add the two keys under the repo's **Settings → Secrets and variables → Actio
 | You want a fresh database | `docker compose down -v` deletes the data, then `docker compose up -d` and `python -m apps.agent.db reset`. |
 | `429` / rate limit errors during agent tests | Too many calls at once. Lower `settings.concurrency`, or run with `--concurrency 2`. |
 | A parallel run is hard to follow when debugging | Run with `--concurrency 1 -k <case id>` to see one case on its own. |
+| `Could not load prompt 'support-agent-system:...' from LangSmith` | The tag or commit doesn't exist, or LangSmith isn't reachable. Check with `python -m apps.agent.prompts show <tag>`. First time: `python -m apps.agent.prompts push --tag prod`. To test offline, use `--prompt local`. |
+| Warning: `could not be loaded from LangSmith; evaluating the local copy` | No version was named and `prod` isn't in LangSmith yet (or LangSmith is down). Push it once with `python -m apps.agent.prompts push --tag prod`. |
+| `unknown variables ['...']` after editing the prompt in LangSmith | The new text has `{something}` in it. Only `{today}` is allowed; write literal braces as `{{` and `}}`. |
+| The app still uses the old prompt right after moving `prod` | LangSmith caches pulled prompts in memory for about a minute. Tests always load fresh. |
 | `Unknown judges` error | `--judges` accepts only `claude`, `deepeval`, or both, comma-separated. |

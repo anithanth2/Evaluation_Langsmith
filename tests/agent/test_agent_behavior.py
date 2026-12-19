@@ -14,6 +14,7 @@ Run:   pytest tests/agent                          # all judges, settings.concur
        pytest tests/agent --judges claude          # Claude judge only
        pytest tests/agent -k refund_denied         # one group of cases
        pytest tests/agent --reuse-outputs          # re-score saved runs
+       pytest tests/agent --prompt staging         # evaluate a candidate prompt version from LangSmith
 """
 
 import pytest
@@ -59,6 +60,7 @@ def _log_io(case, output):
                                  "expect_refund": case.expect_refund})
         t.log_outputs({"answer": output["answer"],
                        "tools": [c["name"] for c in output["tool_calls"]],
-                       "refunds": [r["order_id"] for r in output["refunds_issued"]]})
+                       "refunds": [r["order_id"] for r in output["refunds_issued"]],
+                       "prompt_commit": output.get("prompt_commit")})
     except Exception:
         pass

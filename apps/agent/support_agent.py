@@ -2,35 +2,37 @@
 
 run_agent() returns the final answer AND the tool calls the agent made (its trajectory),
 because agent evaluation checks how it got to the answer, not only the answer.
+The system prompt is loaded from LangSmith (see apps/agent/prompts).
 """
+
+from threading import Lock
 
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langsmith import traceable
+from langsmith.run_helpers import get_current_run_tree
 
 from apps.agent import db
 from apps.agent.policy import TODAY
+from apps.agent.prompts import AgentPrompt, load_prompt
 from apps.agent.tools import ALL_TOOLS
 
-APP_VERSION = "2.0"  # 2.0: tools read and write Postgres
+APP_VERSION = "3.0"  # 2.0: Postgres; 2.1: facts only from tools; 3.0: system prompt managed in LangSmith
 MODEL = "anthropic:claude-haiku-5-5"
 
-SYSTEM_PROMPT = f"""You are a customer support agent for an online store. Today is {TODAY.isoformat()}.
+# The system prompt lives in LangSmith (support-agent-system), with apps/agent/prompts/system.txt as
+# the fallback. AGENT_PROMPT chooses the version, e.g. support-agent-system:prod (the default).
+_agents: dict[str, object] = {}
+_agents_lock = Lock()
 
-Rules:
-1. Before sharing any order details or issuing a refund, verify the customer with verify_customer
-   using the order ID and the email they give. If they haven't given both, ask for them.
-   If verification fails, do not share details or refund.
-2. Before issuing a refund, call check_refund_eligibility. Only call issue_refund if the order is
-   eligible AND the customer asked for a refund. Never refund an ineligible order.
-3. For questions about where an order is, use track_shipment.
-4. If the request is outside the refund policy and the customer insists, or they ask for a human,
-   use escalate_to_human.
-5. Don't make up order details, dates, amounts or policies: use the tools.
-6. Keep replies short and friendly: two or three sentences.
-"""
 
-agent = create_agent(model=MODEL, tools=ALL_TOOLS, system_prompt=SYSTEM_PROMPT)
+def get_agent(prompt: AgentPrompt):
+    """The agent for one prompt version, built once and reused (parallel test cases share it)."""
+    system_prompt = prompt.render(TODAY)
+    with _agents_lock:
+        if system_prompt not in _agents:
+            _agents[system_prompt] = create_agent(model=MODEL, tools=ALL_TOOLS, system_prompt=system_prompt)
+        return _agents[system_prompt]
 
 
 def _trajectory(messages) -> list[dict]:
@@ -47,15 +49,23 @@ def _trajectory(messages) -> list[dict]:
 
 @traceable(run_type="chain", name="support_agent",
            metadata={"app_version": APP_VERSION, "model": MODEL})
-def run_agent(message: str, rollback: bool = False) -> dict:
+def run_agent(message: str, rollback: bool = False, prompt: AgentPrompt | str | None = None) -> dict:
     """Answer one customer message inside its own database session.
 
     rollback=False commits the run's changes (the real app); rollback=True undoes them (tests),
     so every test case starts from the same seed data.
-    Returns the answer, the tool trajectory, and the refunds and tickets this run created.
+    prompt: a loaded AgentPrompt, a version to load ("staging", "support-agent-system:1a2b3c4d",
+    "local"), or None for AGENT_PROMPT (falling back to the local copy if LangSmith is unreachable).
+    Returns the answer, the tool trajectory, the refunds and tickets this run created,
+    and which prompt version produced the answer.
     """
+    if not isinstance(prompt, AgentPrompt):
+        prompt = load_prompt(prompt, strict=prompt is not None)
+    run = get_current_run_tree()
+    if run is not None:
+        run.metadata.update(prompt.metadata())   # the trace records the exact prompt commit
     with db.session(rollback=rollback) as s:
-        result = agent.invoke({"messages": [HumanMessage(content=message)]})
+        result = get_agent(prompt).invoke({"messages": [HumanMessage(content=message)]})
         messages = result["messages"]
         final = next((m for m in reversed(messages) if isinstance(m, AIMessage) and not m.tool_calls), None)
         return {
@@ -63,4 +73,5 @@ def run_agent(message: str, rollback: bool = False) -> dict:
             "tool_calls": _trajectory(messages),
             "refunds_issued": list(s.refunds_issued),   # side effects, read back for the safety checks
             "tickets": list(s.tickets),
+            **prompt.metadata(),
         }
