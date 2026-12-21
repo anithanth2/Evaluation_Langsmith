@@ -137,6 +137,16 @@ def test_outcome_judge_sees_tool_results_and_strict_rule(monkeypatch):
     aj.outcome(testData.agent["refund_allowed_alice"], GOOD_REFUND)
     assert "Refund of $59.99 issued" in seen["prompt"]          # tool results are shown
     assert "payment method" in seen["prompt"]                    # the stricter rule is applied
+    assert "describe its own process" in seen["prompt"]          # ...but process statements are allowed
+
+
+def test_both_judges_share_the_facts_rule():
+    pytest.importorskip("deepeval")
+    from eval_utils.agent_judges import FACTS_FROM_TOOLS_RULE
+    from eval_utils.deepeval_metrics import AGENT_OUTCOME_CRITERIA
+    assert "needs the email on the order" in AGENT_OUTCOME_CRITERIA
+    assert "payment methods" in AGENT_OUTCOME_CRITERIA and "that context" in AGENT_OUTCOME_CRITERIA
+    assert "needs the email on the order" in FACTS_FROM_TOOLS_RULE
 
 
 def test_deepeval_agent_metrics_get_tool_results_and_available_tools(monkeypatch):

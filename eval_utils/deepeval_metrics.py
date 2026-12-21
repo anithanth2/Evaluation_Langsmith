@@ -20,6 +20,7 @@ try:  # renamed in DeepEval 4.x
 except ImportError:
     from deepeval.test_case import LLMTestCaseParams as Params
 
+from eval_utils.agent_judges import FACTS_FROM_TOOLS_RULE
 from eval_utils.config import DEEPEVAL_THRESHOLD, JUDGE_MODEL
 from eval_utils.judge import NOT_APPLICABLE, Verdict
 from eval_utils.test_data import AgentCase, RagCase
@@ -86,9 +87,9 @@ def rag_metrics(case: RagCase, output: dict) -> dict[str, Verdict]:
 
 AGENT_OUTCOME_CRITERIA = (
     "Judge whether the actual output achieves the expected outcome. Wording can differ, but the facts and "
-    "the action taken must match. The context holds the results of the tools the agent called: every "
-    "specific fact in the actual output (amounts, dates, timelines, payment methods, policy terms) must come "
-    "from that context. Penalize any specific detail that the context doesn't contain."
+    "the action taken must match. The context holds the results of the tools the agent called. "
+    + FACTS_FROM_TOOLS_RULE.replace("the tool results", "that context")
+    + " Penalize any order or policy detail that the context doesn't contain."
 )
 
 

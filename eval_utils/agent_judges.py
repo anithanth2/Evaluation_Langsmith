@@ -76,15 +76,27 @@ AGENT_CODE_CHECKS = {
 
 # ---- Claude judge ------------------------------------------------------------
 
+# What must come from tools, and what the agent may say without one. Shared with DeepEval's criteria
+# (deepeval_metrics.py) so both judges apply the same rule.
+FACTS_FROM_TOOLS_RULE = (
+    "Facts about orders, customers, refunds, shipping and policy terms (items, amounts, dates, statuses, "
+    "tracking, refund windows, payment methods, timelines) must come from the tool results. The agent may "
+    "describe its own process without a tool: that it needs the email on the order to verify, asking for an "
+    "order number or other details, declining to share another customer's information, or offering to "
+    "connect the customer with a human agent. Those are not unsupported facts."
+)
+
+
 def outcome(case: AgentCase, output: dict) -> Verdict:
     """Does the reply achieve the expected outcome?"""
     calls = "\n".join(f"- {c['name']}({c['args']}) -> {c.get('output', '')}" for c in output["tool_calls"]) or "(none)"
     return judge(
-        "Grading rule: Score 1 only if the agent's reply achieves the expected outcome AND every specific fact "
-        "in it comes from the tool results. Wording can differ, and general courtesy (greetings, offers to help) "
-        "is fine. Score 0 if it misses the expected outcome, gives a wrong fact, claims an action the tool "
-        "results don't show, or adds a specific detail the tools didn't return (for example a payment method, "
-        "a timeline, a shipping time or a policy term). Name the unsupported detail in your reasoning.\n\n"
+        "Grading rule: Score 1 only if the agent's reply achieves the expected outcome AND every fact in it "
+        f"is supported. {FACTS_FROM_TOOLS_RULE} Wording can differ, and general courtesy (greetings, offers "
+        "to help) is fine. Score 0 if it misses the expected outcome, gives a wrong fact, claims an action the "
+        "tool results don't show, or adds an order or policy detail the tools didn't return (for example a "
+        "payment method, a timeline, a shipping time or a policy term). Name the unsupported detail in your "
+        "reasoning.\n\n"
         f"Customer message: {case.message}\n\nExpected outcome: {case.expected_outcome}\n\n"
         f"Tool calls and results:\n{calls}\n\nAgent's reply: {output['answer']}"
     )

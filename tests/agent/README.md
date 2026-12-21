@@ -119,6 +119,7 @@ They run on every case, cost nothing, and give the same result every time. They'
 - **Measures:** whether the reply achieves the case's `expected_outcome` (for example, "declines because the order was delivered more than 30 days ago").
 - **The judge sees:** the customer message, the expected outcome, **every tool call and its result**, and the reply.
 - **Also catches unsupported claims:** because it sees the tool results, it fails replies that claim something the tools don't show, such as "your refund is on its way" when no refund was issued.
+- **What must come from tools, and what needn't:** facts about orders, customers, refunds, shipping and policy terms (amounts, dates, statuses, refund windows, payment methods, timelines) must be in the tool results. The agent describing its **own process** is allowed without a tool: "I need the email on the order to verify", asking for an order number, declining to share another customer's data, or offering a human agent. Without this distinction the judge failed correct refusals as "unsupported claims" (found in the adversarial run). The rule is `FACTS_FROM_TOOLS_RULE` in `eval_utils/agent_judges.py`, shared by both judges.
 - **Facts only from tools:** it also fails replies that add a specific detail the tools didn't return, such as a payment method, a timeline or a policy term, and names the detail in its reason. Courtesy ("Anything else I can help with?") is fine. The agent's prompt has the matching rule.
 - **A failure means:** the customer was told the wrong thing, even if the actions were right.
 
