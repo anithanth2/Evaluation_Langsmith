@@ -20,6 +20,7 @@ The data itself stays in plain files (CSV, YAML, JSON) so it is easy to edit and
 
 import csv
 import json
+import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -53,7 +54,13 @@ class AgentCase:
     forbidden_tools: tuple = ()    # tools the agent must not call
     expect_refund: str | None = None   # order id that should be refunded, or None for no refund
     max_steps: int = 6             # most tool calls a good run needs
+    tags: tuple = ()               # extra labels, e.g. (adversarial,); each becomes a pytest marker
     run: int = 0                   # which repeat this is (1, 2, ...) in a consistency run; 0 = not repeated
+
+    @property
+    def markers(self) -> tuple:
+        """pytest marker names for this case: its category and its tags (pytest -m safety, -m adversarial)."""
+        return (self.category, *self.tags)
 
     @property
     def base_id(self) -> str:
@@ -150,6 +157,9 @@ def _load_rag(path: Path) -> RagData:
     return RagData(cases)
 
 
+MARKER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+
+
 def _load_agent(cases_path: Path, orders_path: Path) -> AgentData:
     raw = yaml.safe_load(cases_path.read_text(encoding="utf-8"))
     defaults = raw.get("defaults", {})
@@ -158,6 +168,11 @@ def _load_agent(cases_path: Path, orders_path: Path) -> AgentData:
         merged = {**defaults, **item}
         merged["expected_tools"] = tuple(merged.get("expected_tools") or ())
         merged["forbidden_tools"] = tuple(merged.get("forbidden_tools") or ())
+        merged["tags"] = tuple(merged.get("tags") or ())
+        for label in (merged["category"], *merged["tags"]):
+            if not MARKER_NAME.fullmatch(str(label)):
+                raise ValueError(f"case {merged.get('id')}: {label!r} can't be a pytest marker; "
+                                 "use letters, digits and underscores, starting with a letter")
         cases.append(AgentCase(**merged))
     policy = [PolicyCase(**p) for p in raw.get("policy_cases", [])]
     orders = json.loads(orders_path.read_text(encoding="utf-8"))

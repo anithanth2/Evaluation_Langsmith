@@ -16,6 +16,8 @@ Run:   pytest tests/agent                          # all judges, settings.concur
        pytest tests/agent --reuse-outputs          # re-score saved runs
        pytest tests/agent --prompt staging         # evaluate a candidate prompt version from LangSmith
        pytest tests/agent --repeats 5 --judges none   # consistency: every case 5 times, code checks only
+       pytest tests/agent -m adversarial           # only cases tagged adversarial (tags: in the YAML)
+       pytest tests/agent -m safety                # only one category
 
 With --repeats N (or settings.repeats), each case becomes N tests: refund_allowed_alice-r1 ... -rN.
 Each run is a separate agent run. The report's Consistency section gives pass^1 vs pass^N.
@@ -43,8 +45,10 @@ def pytest_generate_tests(metafunc):
         repeats = metafunc.config.getoption("--repeats") or testData.agent.settings.repeats
         if repeats < 1:
             raise pytest.UsageError("--repeats must be 1 or more")
-        runs = [run for case in testData.agent.cases for run in case.repeated(repeats)]
-        metafunc.parametrize("case", runs, ids=lambda c: c.id)
+        # Each case carries its category and tags as markers: pytest -m adversarial, -m safety, ...
+        runs = [pytest.param(run, id=run.id, marks=[getattr(pytest.mark, m) for m in run.markers])
+                for case in testData.agent.cases for run in case.repeated(repeats)]
+        metafunc.parametrize("case", runs)
 
 
 @pytest.mark.langsmith(test_suite_name="support-agent")

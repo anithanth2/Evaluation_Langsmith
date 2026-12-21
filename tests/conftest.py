@@ -40,6 +40,14 @@ os.environ.setdefault("USER_AGENT", "rag-eval")
 _recorder = ScoreRecorder()
 
 
+def pytest_configure(config):
+    """Register each agent case's category and tags as pytest markers, so -m adversarial or
+    -m safety works without listing them in pytest.ini. A new tag in the YAML is enough."""
+    names = sorted({m for case in _testData.agent.cases for m in case.markers})
+    for name in names:
+        config.addinivalue_line("markers", f"{name}: agent cases with this category or tag (test_data/agent_cases.yaml)")
+
+
 def pytest_addoption(parser):
     group = parser.getgroup("evaluation")
     group.addoption("--reuse-outputs", action="store_true",

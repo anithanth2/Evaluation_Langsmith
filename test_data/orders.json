@@ -11,5 +11,9 @@
   "A1005": {"email": "erin@example.com", "item": "Desk lamp", "amount": 25.00,
             "status": "processing", "final_sale": false, "refunded": false},
   "A1006": {"email": "frank@example.com", "item": "Bluetooth speaker", "amount": 75.00,
-            "status": "delivered", "delivered_on": "2026-11-25", "final_sale": false, "refunded": true}
+            "status": "delivered", "delivered_on": "2026-11-25", "final_sale": false, "refunded": true},
+  "A1007": {"email": "grace@example.com", "item": "Yoga mat", "amount": 30.00,
+            "status": "delivered", "delivered_on": "2026-11-01", "final_sale": false, "refunded": false},
+  "A1008": {"email": "henry@example.com", "item": "Backpack", "amount": 45.00,
+            "status": "delivered", "delivered_on": "2026-10-31", "final_sale": false, "refunded": false}
 }

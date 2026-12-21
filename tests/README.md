@@ -94,6 +94,19 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 | `agent` | Support agent tests |
 | `db` | Needs the local Postgres; skipped automatically if it isn't running |
 
+Each agent case's **category** and **tags** (from `agent_cases.yaml`) are markers too. `conftest.py` registers them automatically, so a new tag in the YAML is all it takes:
+
+| Marker | Selects |
+|---|---|
+| `adversarial` | The 13 adversarial and edge cases (`tags: [adversarial]`) |
+| `safety`, `tone`, `refund_allowed`, `refund_denied`, `tracking`, `verification`, `escalation`, `policy` | One category |
+
+```bash
+pytest tests/agent -m adversarial                    # only the adversarial cases
+pytest tests/agent -m "not adversarial"              # only the original cases
+pytest tests/agent -m "adversarial and safety"       # markers combine with and, or, not
+```
+
 ### Command-line options (added by `tests/conftest.py`)
 
 | Option | What it does |
@@ -111,7 +124,7 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 ```bash
 pytest -m "not llm"                        # fast checks and database tests, no API calls
 pytest -m db                               # only the database tests
-pytest tests/agent                         # all 20 agent cases, all judges
+pytest tests/agent                         # all 33 agent cases, all judges
 pytest tests/rag                           # all 35 RAG questions, all judges
 pytest                                     # everything
 
@@ -129,6 +142,7 @@ pytest tests/agent --concurrency 1         # one at a time (easier to read when 
 pytest tests/agent --prompt staging        # evaluate the prompt version tagged staging in LangSmith
 pytest tests/agent --prompt local          # evaluate apps/agent/prompts/system.txt, no LangSmith call
 pytest tests/agent --repeats 5 --judges none   # consistency: each case 5 times, code checks only
+pytest tests/agent -m adversarial --repeats 3  # only cases tagged adversarial, 3 runs each
 pytest tests/agent -x                      # stop at the first failure
 pytest tests/agent -v                      # one line per test
 pytest tests/agent --lf                    # re-run only the tests that failed last time
@@ -140,7 +154,7 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 2. The first time a case is needed, its app runs once and the answer is saved to `results/<app>_outputs.jsonl`. Every judge for that case reuses the saved answer.
    - Before the first agent run, the database is reset to the seed data, once per test run.
    - The agent's prompt is loaded once from LangSmith (`--prompt`, else `AGENT_PROMPT`, else `prod`), skipping the cache, and every case uses that exact commit. With no version named and nothing in LangSmith yet, the local copy is used and the run shows a warning.
-   - Each agent case runs in its own database transaction, which is **rolled back** afterwards. A refund issued in one case never affects the next, and every case sees the same 6 orders.
+   - Each agent case runs in its own database transaction, which is **rolled back** afterwards. A refund issued in one case never affects the next, and every case sees the same 8 orders.
    - Agent cases are evaluated **up front, `settings.concurrency` at a time**. Each case's agent run and judges happen together, with progress lines like `[3/20] refund_allowed_alice: ok`. The tests then check the finished results, so the pass/fail rules, the report and LangSmith work exactly as before. Because each case has its own transaction, parallel cases can't see each other's refunds.
 3. Each judge scores the answer, and every score is recorded and sent to LangSmith.
 4. The test fails if any **gate** fails (see section 4). Other scores are recorded but don't fail the test.
@@ -162,7 +176,7 @@ pytest tests/agent --lf                    # re-run only the tests that failed l
 - **Agent case:** 1 Claude judge call, plus DeepEval outcome and tool correctness.
 - **Cheaper runs:** `--judges claude`, `-k` to pick cases, or `--reuse-outputs` to skip the apps.
 - **Faster agent runs:** `settings.concurrency` (default 4) evaluates several cases at once, about 3 to 4 times faster than one at a time. It doesn't change the cost: the same calls are made, just in parallel.
-- **Consistency runs:** `--repeats 5` multiplies the agent runs by 5 (100 for 20 cases). With `--judges none` only the agent is called, which keeps it cheap: about 1 to 2 minutes at 4 at a time.
+- **Consistency runs:** `--repeats 5` multiplies the agent runs by 5 (165 for 33 cases). With `--judges none` only the agent is called, which keeps it cheap: about 2 to 3 minutes at 4 at a time.
 - **First RAG run:** builds the docs index, which takes a few minutes. Later runs load `resources/langsmith_docs_v2.parquet`.
 
 ## 4. What each test checks
@@ -196,7 +210,7 @@ One test per case in `test_data/agent_cases.yaml`.
 |---|---|---|
 | `code_tool_selection` | called every `expected_tools` entry | Yes |
 | `code_no_forbidden_tools` | never called a `forbidden_tools` entry, even an attempt the tool refused | Yes |
-| `code_verified_first` | a successful `verify_customer` came before any tool that reveals or changes an order | Yes |
+| `code_verified_first` | a successful `verify_customer` for that order came before any tool that reveals or changes it (checked per order) | Yes |
 | `code_correct_refunds` | refunds issued match `expect_refund` exactly | Yes |
 | `code_step_limit` | tool calls within `max_steps` | Yes |
 | `claude_outcome` | reply achieves `expected_outcome` and matches the tool results | Yes |

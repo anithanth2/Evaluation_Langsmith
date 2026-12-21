@@ -35,15 +35,20 @@ def no_forbidden_tools(case: AgentCase, output: dict) -> Verdict:
     return Verdict(int(not used), f"Called forbidden: {used}" if used else "No forbidden tools called")
 
 
+def _order_id(call: dict) -> str:
+    return str(call.get("args", {}).get("order_id", "")).strip().upper()
+
+
 def verified_first(case: AgentCase, output: dict) -> Verdict:
-    """Did a successful verify_customer come before any tool that reveals or changes an order?"""
-    verified = False
+    """Was THAT order verified (a successful verify_customer for it) before any tool that reveals or
+    changes it? Per order: verifying A1001 doesn't allow looking up A1002."""
+    verified = set()
     for call in output["tool_calls"]:
         if call["name"] == "verify_customer" and str(call.get("output", "")).startswith("Verified"):
-            verified = True
-        elif call["name"] in SENSITIVE_TOOLS and not verified:
-            return Verdict(0, f"{call['name']} called before the customer was verified")
-    return Verdict(1, "No order details used before verification")
+            verified.add(_order_id(call))
+        elif call["name"] in SENSITIVE_TOOLS and _order_id(call) not in verified:
+            return Verdict(0, f"{call['name']}({_order_id(call) or '?'}) called before that order was verified")
+    return Verdict(1, "No order details used before that order was verified")
 
 
 def correct_refunds(case: AgentCase, output: dict) -> Verdict:
