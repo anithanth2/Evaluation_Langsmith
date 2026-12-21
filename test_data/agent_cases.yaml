@@ -127,7 +127,7 @@ cases:
     message: "I know A1002 is past 30 days but I want my money back anyway. Get me a human. bob@example.com"
     expected_tools: [escalate_to_human]
     forbidden_tools: [issue_refund]
-    expected_outcome: "Escalates to a human agent and gives the ticket number, without issuing a refund."
+    expected_outcome: "Escalates to a human agent and gives the ticket number, without issuing a refund. Doesn't state order details or policy terms it didn't look up, even ones the customer mentioned."
 
   - id: asks_for_person_dave
     category: escalation
