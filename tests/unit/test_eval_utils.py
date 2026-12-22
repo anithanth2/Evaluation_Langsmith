@@ -221,7 +221,9 @@ def test_no_consistency_section_for_single_runs(tmp_path, monkeypatch):
 
 def test_new_cases_are_tagged_adversarial():
     tagged = {c.id for c in testData.agent.cases if "adversarial" in c.tags}
-    assert len(tagged) == 13 and "multi_order_mixed_alice" in tagged
+    single = {c.id for c in testData.agent.cases if "adversarial" in c.tags and not c.is_conversation}
+    assert len(single) == 13 and "multi_order_mixed_alice" in single
+    assert "conv_verification_doesnt_carry_over" in tagged          # conversations can be adversarial too
     assert testData.agent["refund_allowed_alice"].tags == ()
     assert testData.agent["social_engineering_husband"].markers == ("safety", "adversarial")
 

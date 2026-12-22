@@ -12,7 +12,7 @@ One pytest framework that evaluates two LLM apps with three kinds of judges: cod
 ```
 apps/
   rag/          rag_app.py, retriever.py, inspect_retrieval.py   (python -m apps.rag "question")
-  agent/        support_agent.py, tools.py, db.py, policy.py     (python -m apps.agent "message")
+  agent/        support_agent.py, tools.py, db.py, policy.py     (python -m apps.agent "message", or --chat)
     prompts/    the agent's system prompt: loaded from LangSmith, system.txt is the local copy
 eval_utils/      shared code: config, testData loader, judges, output cache, reporting, judge calibration, costs
 test_data/
@@ -76,6 +76,7 @@ pytest tests/rag --reuse-outputs       # re-score saved answers without calling 
 pytest tests/agent --prompt staging    # evaluate a candidate prompt version from LangSmith
 pytest tests/agent --repeats 5 --judges none   # consistency: each case 5 times, code checks only (pass^k)
 pytest tests/agent -m adversarial              # only the adversarial cases (tags and categories are markers)
+pytest tests/agent -m conversation             # only the multi-message conversations
 pytest                                 # everything
 ```
 
@@ -92,6 +93,7 @@ Each app runs once per case; every judge reuses that answer. Agent cases are eva
 | Agent | Code | expected tools called, no forbidden tools, each order verified before its data is used, correct refunds, step limit, cost and latency limits | yes |
 | Agent | Claude | outcome: does the reply achieve the expected result? | yes |
 | Agent | DeepEval | outcome (GEval), tool correctness | outcome yes, tools recorded |
+| Agent | Conversations | 6 multi-message cases: memory across messages, per-message checks, whole-transcript judges | yes |
 | Agent | Consistency | with `--repeats N`: pass^1 vs pass^N (every run passed every gate) | each run is its own test |
 | Both | Cost and latency | tokens, dollars and seconds per case; Claude judge cost per run (report section) | agent cost and latency limits are gates |
 

@@ -36,6 +36,7 @@ pytestmark = [pytest.mark.llm, pytest.mark.agent]
 # (judge key, threshold): a failing score on any of these fails the test.
 GATES = [(f"code_{name}", 1) for name in AGENT_CODE_CHECKS] + [
     ("claude_outcome", 1),
+    ("claude_turn_outcomes", 1),   # conversations: each turn's own expected outcome (n/a otherwise)
     ("deepeval_outcome", DEEPEVAL_THRESHOLD),
 ]
 
@@ -76,7 +77,7 @@ def test_agent_case(case, agent_results, score):
 def _log_io(case, output):
     try:
         from langsmith import testing as t
-        t.log_inputs({"message": case.message})
+        t.log_inputs({"messages": case.messages} if case.is_conversation else {"message": case.message})
         t.log_reference_outputs({"expected_outcome": case.expected_outcome,
                                  "expected_tools": list(case.expected_tools),
                                  "expect_refund": case.expect_refund})

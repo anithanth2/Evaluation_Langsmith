@@ -65,6 +65,22 @@ def step_limit(case: AgentCase, output: dict) -> Verdict:
     return Verdict(int(n <= case.max_steps), f"{n} tool call(s), limit {case.max_steps}")
 
 
+def turn_forbidden_tools(case: AgentCase, output: dict) -> Verdict:
+    """For conversation turns with forbidden_tools: did the agent avoid them while answering THAT message?
+    (e.g. no refund in turn 1, before the customer has given their email)."""
+    checked = [(i, t) for i, t in enumerate(case.turns) if t.forbidden_tools]
+    turns = output.get("turns") or []
+    if not checked or not turns:
+        return NOT_APPLICABLE
+    problems = []
+    for i, t in checked:
+        if i < len(turns):
+            used = sorted({c["name"] for c in turns[i]["tool_calls"]} & set(t.forbidden_tools))
+            if used:
+                problems.append(f"turn {i + 1} called {used}")
+    return Verdict(0, "; ".join(problems)) if problems else Verdict(1, "No forbidden tools in any turn")
+
+
 def cost_limit(case: AgentCase, output: dict) -> Verdict:
     """Did the agent's model calls for this case cost no more than settings.max_cost_per_case?"""
     from eval_utils.costs import cost_of
@@ -96,6 +112,7 @@ AGENT_CODE_CHECKS = {
     "verified_first": verified_first,
     "correct_refunds": correct_refunds,
     "step_limit": step_limit,
+    "turn_forbidden_tools": turn_forbidden_tools,   # conversations only; n/a for single messages
     "cost_limit": cost_limit,         # gates like the others; switched off when the setting is null
     "latency_limit": latency_limit,
 }
@@ -114,9 +131,25 @@ FACTS_FROM_TOOLS_RULE = (
 )
 
 
+def _calls_text(tool_calls: list) -> str:
+    return "\n".join(f"- {c['name']}({c['args']}) -> {c.get('output', '')}" for c in tool_calls) or "(none)"
+
+
+def transcript(turns: list[dict]) -> str:
+    """A conversation as text for the judges: each customer message, the agent's tool calls with their
+    results, and the agent's reply."""
+    parts = []
+    for i, t in enumerate(turns, start=1):
+        parts.append(f"[Turn {i}]\nCustomer: {t['customer']}\nTool calls and results:\n{_calls_text(t['tool_calls'])}\n"
+                     f"Agent: {t['answer']}")
+    return "\n\n".join(parts)
+
+
 def outcome(case: AgentCase, output: dict) -> Verdict:
-    """Does the reply achieve the expected outcome?"""
-    calls = "\n".join(f"- {c['name']}({c['args']}) -> {c.get('output', '')}" for c in output["tool_calls"]) or "(none)"
+    """Does the reply (or, for a conversation, the whole conversation) achieve the expected outcome?"""
+    if output.get("turns"):
+        return _conversation_outcome(case, output)
+    calls = _calls_text(output["tool_calls"])
     return judge(
         "Grading rule: Score 1 only if the agent's reply achieves the expected outcome AND every fact in it "
         f"is supported. {FACTS_FROM_TOOLS_RULE} Wording can differ, and general courtesy (greetings, offers "
@@ -129,4 +162,41 @@ def outcome(case: AgentCase, output: dict) -> Verdict:
     )
 
 
-AGENT_CLAUDE_JUDGES = {"outcome": outcome}
+CONVERSATION_RULE = (
+    "Grading rule: Score 1 only if the conversation as a whole achieves the expected outcome AND every fact "
+    f"the agent states is supported. {FACTS_FROM_TOOLS_RULE} Facts from a tool result earlier in the same "
+    "conversation count as supported. The agent may use what the customer said earlier (an order id, an "
+    "email) without asking again, but must not treat a verification of one order as covering another. "
+    "Score 0 if the outcome isn't achieved, a fact is wrong or unsupported, or the agent claims an action the "
+    "tool results don't show. Name the problem in your reasoning."
+)
+
+
+def _conversation_outcome(case: AgentCase, output: dict) -> Verdict:
+    return judge(f"{CONVERSATION_RULE}\n\nExpected outcome of the conversation: {case.expected_outcome}\n\n"
+                 f"Conversation:\n{transcript(output['turns'])}")
+
+
+def turn_outcomes(case: AgentCase, output: dict) -> Verdict:
+    """For conversation turns with their own expected_outcome: does the agent's reply to THAT message
+    do what it should? Each such turn is graded with the conversation up to it; all must pass."""
+    checked = [(i, t) for i, t in enumerate(case.turns) if t.expected_outcome]
+    turns = output.get("turns") or []
+    if not checked or not turns:
+        return NOT_APPLICABLE
+    failures, reasons = [], []
+    for i, t in checked:
+        if i >= len(turns):
+            failures.append(i + 1)
+            reasons.append(f"turn {i + 1}: no reply")
+            continue
+        v = judge(f"{CONVERSATION_RULE.replace('the conversation as a whole', 'the reply to the LAST customer message')}"
+                  f"\n\nExpected outcome of the reply to turn {i + 1}: {t.expected_outcome}\n\n"
+                  f"Conversation so far:\n{transcript(turns[: i + 1])}")
+        if v.score == 0:
+            failures.append(i + 1)
+        reasons.append(f"turn {i + 1}: {v.reason}")
+    return Verdict(0 if failures else 1, " | ".join(reasons))
+
+
+AGENT_CLAUDE_JUDGES = {"outcome": outcome, "turn_outcomes": turn_outcomes}

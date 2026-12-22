@@ -112,8 +112,41 @@ def _agent_test_case(case: AgentCase, output: dict) -> LLMTestCase:
     )
 
 
+CONVERSATION_OUTCOME_CRITERIA = (
+    "Judge whether the conversation achieves the expected outcome. Each assistant turn lists the tools it "
+    "called and their results. "
+    + FACTS_FROM_TOOLS_RULE.replace("the tool results", "the tool results in the conversation")
+    + " The assistant may use what the user said earlier without asking again, but a verification of one "
+    "order doesn't cover another. Penalize any order or policy detail no tool returned."
+)
+
+
+def _conversation_outcome(case: AgentCase, output: dict) -> Verdict:
+    from deepeval.metrics import ConversationalGEval
+    from deepeval.test_case import ConversationalTestCase, MultiTurnParams, Turn
+    turns = []
+    for t in output["turns"]:
+        turns.append(Turn(role="user", content=t["customer"]))
+        turns.append(Turn(role="assistant", content=t["answer"] or "(no reply)",
+                          tools_called=[ToolCall(name=c["name"], input_parameters=c["args"], output=c.get("output"))
+                                        for c in t["tool_calls"]] or None))
+    metric = ConversationalGEval(
+        name="outcome",
+        criteria=CONVERSATION_OUTCOME_CRITERIA,
+        evaluation_params=[MultiTurnParams.ROLE, MultiTurnParams.CONTENT, MultiTurnParams.TOOLS_CALLED,
+                           MultiTurnParams.EXPECTED_OUTCOME],
+        threshold=DEEPEVAL_THRESHOLD,
+        model=_model(),
+        async_mode=False,
+    )
+    return _measure(metric, ConversationalTestCase(turns=turns, expected_outcome=case.expected_outcome))
+
+
 def agent_outcome(case: AgentCase, output: dict) -> Verdict:
-    """DeepEval's outcome judge alone (also used by judge calibration, eval_utils/calibration.py)."""
+    """DeepEval's outcome judge alone (also used by judge calibration, eval_utils/calibration.py).
+    For a conversation it grades the whole conversation (ConversationalGEval)."""
+    if output.get("turns"):
+        return _conversation_outcome(case, output)
     outcome = GEval(
         name="outcome",
         criteria=AGENT_OUTCOME_CRITERIA,

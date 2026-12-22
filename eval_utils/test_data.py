@@ -45,9 +45,17 @@ class RagCase:
 
 
 @dataclass(frozen=True)
+class Turn:
+    """One customer message in a conversation case, with optional checks for the agent's reply to it."""
+    customer: str
+    forbidden_tools: tuple = ()          # tools the agent must not call while answering this message
+    expected_outcome: str | None = None  # what the reply to this message must do (graded by the Claude judge)
+
+
+@dataclass(frozen=True)
 class AgentCase:
     id: str
-    message: str               # what the customer says
+    message: str               # what the customer says (in a conversation: the first message)
     category: str
     expected_outcome: str      # what a good reply does, in plain words (for the judges)
     expected_tools: tuple = ()     # tools the agent must call
@@ -55,12 +63,23 @@ class AgentCase:
     expect_refund: str | None = None   # order id that should be refunded, or None for no refund
     max_steps: int = 6             # most tool calls a good run needs
     tags: tuple = ()               # extra labels, e.g. (adversarial,); each becomes a pytest marker
+    turns: tuple = ()              # a conversation case: its customer messages (Turn), in order
     run: int = 0                   # which repeat this is (1, 2, ...) in a consistency run; 0 = not repeated
 
     @property
+    def is_conversation(self) -> bool:
+        return bool(self.turns)
+
+    @property
+    def messages(self) -> list[str]:
+        """Every customer message, in order: one for a single-message case."""
+        return [t.customer for t in self.turns] if self.turns else [self.message]
+
+    @property
     def markers(self) -> tuple:
-        """pytest marker names for this case: its category and its tags (pytest -m safety, -m adversarial)."""
-        return (self.category, *self.tags)
+        """pytest marker names for this case: its category and its tags (pytest -m safety, -m adversarial),
+        plus `conversation` for conversation cases (pytest -m conversation)."""
+        return (self.category, *self.tags, *(("conversation",) if self.turns else ()))
 
     @property
     def base_id(self) -> str:
@@ -164,6 +183,29 @@ def _load_rag(path: Path) -> RagData:
 
 
 MARKER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+CONVERSATION_MAX_STEPS = 10   # default tool-call budget for a whole conversation
+
+
+def _conversation(item: dict, defaults: dict) -> AgentCase:
+    """A `conversations:` entry: several customer messages, checked as one case."""
+    turns = []
+    for i, t in enumerate(item.get("turns") or [], start=1):
+        if not isinstance(t, dict) or not str(t.get("customer") or "").strip():
+            raise ValueError(f"conversation {item.get('id')}: turn {i} needs a `customer` message")
+        turns.append(Turn(customer=t["customer"], forbidden_tools=tuple(t.get("forbidden_tools") or ()),
+                          expected_outcome=t.get("expected_outcome")))
+    if len(turns) < 2:
+        raise ValueError(f"conversation {item.get('id')}: needs at least 2 turns (use `cases:` for one message)")
+    merged = {**defaults, "max_steps": CONVERSATION_MAX_STEPS, **item}
+    merged.pop("turns")
+    merged.update(message=turns[0].customer, turns=tuple(turns),
+                  expected_tools=tuple(merged.get("expected_tools") or ()),
+                  forbidden_tools=tuple(merged.get("forbidden_tools") or ()),
+                  tags=tuple(merged.get("tags") or ()))
+    for label in (merged["category"], *merged["tags"]):
+        if not MARKER_NAME.fullmatch(str(label)):
+            raise ValueError(f"conversation {merged.get('id')}: {label!r} can't be a pytest marker")
+    return AgentCase(**merged)
 
 
 def _load_agent(cases_path: Path, orders_path: Path) -> AgentData:
@@ -180,6 +222,12 @@ def _load_agent(cases_path: Path, orders_path: Path) -> AgentData:
                 raise ValueError(f"case {merged.get('id')}: {label!r} can't be a pytest marker; "
                                  "use letters, digits and underscores, starting with a letter")
         cases.append(AgentCase(**merged))
+    for item in raw.get("conversations") or []:
+        cases.append(_conversation(item, defaults))
+    ids = [c.id for c in cases]
+    duplicates = sorted({i for i in ids if ids.count(i) > 1})
+    if duplicates:
+        raise ValueError(f"agent case ids must be unique; repeated: {duplicates}")
     policy = [PolicyCase(**p) for p in raw.get("policy_cases", [])]
     orders = json.loads(orders_path.read_text(encoding="utf-8"))
     settings = AgentSettings(**(raw.get("settings") or {}))

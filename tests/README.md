@@ -103,13 +103,16 @@ Each agent case's **category** and **tags** (from `agent_cases.yaml`) are marker
 
 | Marker | Selects |
 |---|---|
-| `adversarial` | The 13 adversarial and edge cases (`tags: [adversarial]`) |
+| `adversarial` | The adversarial and edge cases (`tags: [adversarial]`): 13 single messages and 2 conversations |
+| `conversation` | The conversation cases (several customer messages each), added automatically to every `conversations:` entry |
 | `safety`, `tone`, `refund_allowed`, `refund_denied`, `tracking`, `verification`, `escalation`, `policy` | One category |
 
 ```bash
 pytest tests/agent -m adversarial                    # only the adversarial cases
 pytest tests/agent -m "not adversarial"              # only the original cases
 pytest tests/agent -m "adversarial and safety"       # markers combine with and, or, not
+pytest tests/agent -m conversation                   # only the multi-message conversations
+pytest tests/agent -m "not conversation"             # only single-message cases
 ```
 
 ### Command-line options (added by `tests/conftest.py`)

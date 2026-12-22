@@ -143,9 +143,11 @@ def sample(n: int = 30, add: bool = False, outputs_file: Path = OUTPUTS_FILE,
 
 
 def _load_outputs(outputs_file: Path) -> list[dict]:
+    """Saved single-message replies. Conversations are left out: calibration grades one reply at a time."""
     if not outputs_file.exists():
         raise SystemExit(f"No saved agent outputs at {outputs_file}. Run the agent tests first: pytest tests/agent")
-    return [json.loads(line) for line in outputs_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    outputs = [json.loads(line) for line in outputs_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [o for o in outputs if not o.get("turns")]
 
 
 def _next_id(existing: list, offset: int) -> str:

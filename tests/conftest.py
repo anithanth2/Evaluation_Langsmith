@@ -92,7 +92,8 @@ def rag_outputs(pytestconfig) -> OutputCache:
         from apps.rag.rag_app import langsmith_rag  # imported here: loading the app builds the index
         result = langsmith_rag(case.question)
         return {"question": case.question, "answer": result["answer"],
-                "contexts": result["contexts"], "sources": result["sources"]}
+                "contexts": result["contexts"], "sources": result["sources"],
+                "usage": result.get("usage")}   # token counts, for the cost section
     return OutputCache("rag", produce, reuse=pytestconfig.getoption("--reuse-outputs"))
 
 
@@ -100,10 +101,12 @@ def rag_outputs(pytestconfig) -> OutputCache:
 def agent_outputs(pytestconfig) -> OutputCache:
     def produce(case):
         _ensure_agent_db()  # only needed when the agent actually runs (not for reused outputs)
-        from apps.agent.support_agent import run_agent
+        from apps.agent.support_agent import run_agent, run_conversation
         # rollback=True: the run's refunds and tickets are undone, so every case sees the seed data.
         # Every case gets the same prompt object, resolved once: a tag moved mid-run changes nothing.
         prompt = _agent_prompt(pytestconfig)
+        if case.is_conversation:   # several customer messages, one thread: the agent remembers them
+            return {"message": case.message, **run_conversation(case.messages, rollback=True, prompt=prompt)}
         return {"message": case.message, **run_agent(case.message, rollback=True, prompt=prompt)}
     return OutputCache("agent", produce, reuse=pytestconfig.getoption("--reuse-outputs"))
 
