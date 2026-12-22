@@ -47,6 +47,8 @@ def judge(prompt: str) -> Verdict:
         messages=[{"role": "user", "content": prompt}],
         max_tokens=2000,  # leaves room for the model's thinking before the JSON
     )
+    from eval_utils.costs import JUDGE_USAGE, call_from_anthropic
+    JUDGE_USAGE.add(JUDGE_MODEL, call_from_anthropic(response))   # for the report's cost section
     text = "".join(b.text for b in response.content if b.type == "text")
     return parse_verdict(text)
 

@@ -13,6 +13,7 @@ Run:   pytest tests/rag                    # all judges
 import pytest
 
 from eval_utils.config import DEEPEVAL_THRESHOLD
+from eval_utils.costs import cost_of
 from eval_utils.rag_judges import RAG_CLAUDE_JUDGES
 from eval_utils.test_data import testData
 
@@ -32,6 +33,7 @@ GATES = [
 def test_rag_answer(case, rag_outputs, judges, score):
     output = rag_outputs.get(case)
     _log_io(case, output)
+    score.metrics("rag", case, output)          # tokens, cost and latency for the report
 
     verdicts = {}
     if "claude" in judges:
@@ -53,6 +55,7 @@ def _log_io(case, output):
         from langsmith import testing as t
         t.log_inputs({"question": case.question})
         t.log_reference_outputs({"answer": case.reference_answer})
-        t.log_outputs({"answer": output["answer"], "contexts": output["contexts"]})
+        t.log_outputs({"answer": output["answer"], "contexts": output["contexts"],
+                       "cost_usd": cost_of(output.get("usage")), "latency_s": output.get("latency_s")})
     except Exception:
         pass

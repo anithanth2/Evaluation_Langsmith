@@ -252,12 +252,14 @@ def _log_to_langsmith(key: str, verdict: Verdict) -> None:
 
 @pytest.fixture
 def score():
-    """score(app, case, key, verdict): keep it for the report and send it to LangSmith."""
+    """score(app, case, key, verdict): keep it for the report and send it to LangSmith.
+    score.metrics(app, case, output): keep the case's tokens, cost and latency for the report."""
     def _score(app: str, case, key: str, verdict: Verdict) -> Verdict:
         _recorder.record(app, case.id, key, verdict, getattr(case, "category", ""),
                          base_id=getattr(case, "base_id", case.id), run=getattr(case, "run", 0))
         _log_to_langsmith(key, verdict)
         return verdict
+    _score.metrics = lambda app, case, output: _recorder.add_metrics(app, case.id, output)
     return _score
 
 
@@ -265,5 +267,7 @@ def pytest_terminal_summary(terminalreporter):
     if not _recorder.apps():
         return
     terminalreporter.section("evaluation report")
+    from eval_utils.costs import JUDGE_USAGE
+    _recorder.judge_usage = JUDGE_USAGE.totals()   # what the Claude judge cost in this run
     for line in _recorder.write_reports():
         terminalreporter.write_line(line)

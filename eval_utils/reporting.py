@@ -15,6 +15,8 @@ from eval_utils.judge import Verdict
 
 # Columns that describe a row rather than score it.
 INFO_COLUMNS = ("id", "category", "base_id", "run")
+# Measurements per case (from the app's saved output), shown in the cost and latency section.
+METRIC_COLUMNS = ("model_calls", "input_tokens", "output_tokens", "cost_usd", "latency_s")
 
 # Judges that measure the same thing, compared in the report: (label, judge A, judge B).
 AGREEMENT_PAIRS = {
@@ -62,6 +64,16 @@ class ScoreRecorder:
     def __init__(self):
         self._rows = defaultdict(dict)   # (app, case_id) -> {column: value}
         self._notes = defaultdict(list)  # app -> lines shown at the top of its report
+        self.judge_usage: dict | None = None  # Claude judge totals for the whole run (set before writing)
+
+    def add_metrics(self, app: str, case_id: str, output: dict) -> None:
+        """Save a case's tokens, cost and latency from the app's output (for the cost section)."""
+        from eval_utils.costs import cost_of
+        usage = output.get("usage") or {}
+        self._rows[(app, case_id)].update({
+            "model_calls": usage.get("model_calls"), "input_tokens": usage.get("input_tokens"),
+            "output_tokens": usage.get("output_tokens"), "cost_usd": cost_of(usage),
+            "latency_s": output.get("latency_s")})
 
     def add_note(self, app: str, line: str) -> None:
         """A line for the top of the app's report, e.g. which prompt version was evaluated."""
@@ -81,8 +93,9 @@ class ScoreRecorder:
     def frame(self, app: str) -> pd.DataFrame:
         rows = [r for (a, _), r in self._rows.items() if a == app]
         df = pd.DataFrame(rows).sort_values(["base_id", "run", "id"])
-        scores = [c for c in df.columns if c not in INFO_COLUMNS and not c.endswith("_reason")]
-        return df[list(INFO_COLUMNS) + scores + [f"{c}_reason" for c in scores]]
+        metrics = [c for c in METRIC_COLUMNS if c in df]
+        scores = [c for c in df.columns if c not in INFO_COLUMNS + METRIC_COLUMNS and not c.endswith("_reason")]
+        return df[list(INFO_COLUMNS) + metrics + scores + [f"{c}_reason" for c in scores]]
 
     def write_reports(self) -> list[str]:
         """Write CSV + markdown per app. Returns summary lines for the terminal."""
@@ -98,7 +111,7 @@ class ScoreRecorder:
         return lines
 
     def _report(self, app: str, df: pd.DataFrame) -> tuple[str, list[str]]:
-        score_cols = [c for c in df.columns if c not in INFO_COLUMNS and not c.endswith("_reason")]
+        score_cols = [c for c in df.columns if c not in INFO_COLUMNS + METRIC_COLUMNS and not c.endswith("_reason")]
         stats = []
         for col in score_cols:
             p = _as_pass(col, df[col])
@@ -134,7 +147,57 @@ class ScoreRecorder:
         consistency, consistency_summary = _consistency(df)
         sections += consistency
         summary += consistency_summary
+        cost, cost_summary = _cost_and_latency(app, df, self.judge_usage)
+        sections += cost
+        summary += cost_summary
         return "\n".join(sections), summary
+
+
+def _money(x) -> str:
+    return "not recorded" if x is None or pd.isna(x) else f"${x:.4f}" if x >= 0.01 else f"${x:.5f}"
+
+
+def _cost_and_latency(app: str, df: pd.DataFrame, judge_usage: dict | None) -> tuple[list[str], list[str]]:
+    """What the app's model calls cost, how long cases took, and what the Claude judge cost."""
+    from eval_utils.costs import PRICES_SOURCE
+    if "cost_usd" not in df and "latency_s" not in df:
+        return [], []
+    lines, summary = ["## Cost and latency\n"], []
+    cost = pd.to_numeric(df.get("cost_usd"), errors="coerce") if "cost_usd" in df else pd.Series(dtype=float)
+    lat = pd.to_numeric(df.get("latency_s"), errors="coerce") if "latency_s" in df else pd.Series(dtype=float)
+    app_total = float(cost.sum()) if cost.notna().any() else None
+    if app_total is not None:
+        n = int(cost.notna().sum())
+        tokens_in = pd.to_numeric(df["input_tokens"], errors="coerce").mean()
+        tokens_out = pd.to_numeric(df["output_tokens"], errors="coerce").mean()
+        calls = pd.to_numeric(df["model_calls"], errors="coerce").mean()
+        lines.append(f"- **{app} model calls:** {_money(app_total)} for {n} case(s), {_money(app_total / n)} per case "
+                     f"on average ({calls:.1f} model calls, {tokens_in:,.0f} input + {tokens_out:,.0f} output tokens).")
+        if cost.isna().any():
+            lines.append(f"- {int(cost.isna().sum())} case(s) have no token counts (saved before costs were recorded).")
+        summary.append(f"  cost: {_money(app_total)} for {n} case(s) of {app} model calls")
+    else:
+        lines.append(f"- **{app} model calls:** not recorded (saved before costs were recorded, or no price for the model).")
+    if judge_usage and judge_usage.get("calls"):
+        judge_cost = judge_usage["cost_usd"]
+        share = (f" ({judge_cost / (judge_cost + app_total):.0%} of the app + judge total)"
+                 if judge_cost is not None and app_total else "")
+        lines.append(f"- **Claude judge, whole run:** {_money(judge_cost)} for {judge_usage['calls']} call(s){share}. "
+                     "DeepEval's cost isn't measured.")
+        summary.append(f"  Claude judge cost, whole run: {_money(judge_cost)} ({judge_usage['calls']} calls)")
+    if lat.notna().any():
+        lines.append(f"- **Latency per case:** median {lat.median():.1f}s, 95th percentile {lat.quantile(0.95):.1f}s, "
+                     f"slowest {lat.max():.1f}s (with --reuse-outputs: as measured when the answers were saved).")
+        summary.append(f"  latency: median {lat.median():.1f}s, p95 {lat.quantile(0.95):.1f}s")
+    if cost.notna().any():
+        top = df.assign(_c=cost).dropna(subset=["_c"]).nlargest(5, "_c")
+        lines += ["", "Most expensive cases:\n", _md_table(pd.DataFrame({
+            "Case": top["id"], "Model calls": top["model_calls"].astype("Int64"),
+            "Tokens (in + out)": (top["input_tokens"] + top["output_tokens"]).astype("Int64"),
+            "Cost": top["_c"].map(_money),
+            "Latency": top["latency_s"].map(lambda v: "-" if pd.isna(v) else f"{v:.1f}s")}))]
+    lines += ["", f"Prices: {PRICES_SOURCE}. Edit PRICES in eval_utils/costs.py if they change.", ""]
+    return lines, summary
 
 
 def _consistency(df: pd.DataFrame) -> tuple[list[str], list[str]]:

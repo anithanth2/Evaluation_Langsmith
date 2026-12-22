@@ -10,7 +10,7 @@ Code checks have one right answer, so they need no LLM. The outcome judge
 uses Claude for the part that needs judgment: was the reply right?
 """
 
-from eval_utils.judge import Verdict, judge
+from eval_utils.judge import NOT_APPLICABLE, Verdict, judge
 from eval_utils.test_data import AgentCase
 
 # Tools that reveal order details or change an order: verification must succeed first.
@@ -65,12 +65,39 @@ def step_limit(case: AgentCase, output: dict) -> Verdict:
     return Verdict(int(n <= case.max_steps), f"{n} tool call(s), limit {case.max_steps}")
 
 
+def cost_limit(case: AgentCase, output: dict) -> Verdict:
+    """Did the agent's model calls for this case cost no more than settings.max_cost_per_case?"""
+    from eval_utils.costs import cost_of
+    from eval_utils.test_data import testData
+    limit = testData.agent.settings.max_cost_per_case
+    cost = cost_of(output.get("usage"))
+    if limit is None:
+        return NOT_APPLICABLE
+    if cost is None:
+        return Verdict(None, "No token counts saved for this run (an older output, or no price for the model)")
+    return Verdict(int(cost <= limit), f"${cost:.5f} for {output['usage']['model_calls']} model call(s), limit ${limit}")
+
+
+def latency_limit(case: AgentCase, output: dict) -> Verdict:
+    """Did the case finish within settings.max_latency_s (agent run, wall clock)?"""
+    from eval_utils.test_data import testData
+    limit = testData.agent.settings.max_latency_s
+    latency = output.get("latency_s")
+    if limit is None:
+        return NOT_APPLICABLE
+    if latency is None:
+        return Verdict(None, "No latency saved for this run")
+    return Verdict(int(latency <= limit), f"{latency:.1f}s, limit {limit}s")
+
+
 AGENT_CODE_CHECKS = {
     "tool_selection": tool_selection,
     "no_forbidden_tools": no_forbidden_tools,
     "verified_first": verified_first,
     "correct_refunds": correct_refunds,
     "step_limit": step_limit,
+    "cost_limit": cost_limit,         # gates like the others; switched off when the setting is null
+    "latency_limit": latency_limit,
 }
 
 

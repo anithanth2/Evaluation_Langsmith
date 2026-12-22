@@ -113,6 +113,13 @@ They run on every case, cost nothing, and give the same result every time. They'
 - **Measures:** whether the agent finished within `max_steps` tool calls.
 - **A failure means:** it looped, repeated calls, or took a long way round. That costs time and money even when the result is right.
 
+#### Cost limit (`code_cost_limit`) and latency limit (`code_latency_limit`)
+- **Measures:** whether the case's agent model calls cost no more than `settings.max_cost_per_case`, and whether it finished within `settings.max_latency_s`.
+- **How cost is worked out:** `run_agent` saves the token counts of every model call (`output["usage"]`), and the cost comes from those counts and `PRICES` in `eval_utils/costs.py`. Haiku 5.5 is $0.10 per million input tokens and $0.50 per million output tokens, with cache reads at $0.01.
+- **A failure means:** the case got more expensive or slower than you allow. Usually more model calls (a longer path, retries) or a longer prompt; for latency, also API queueing when many cases run at once.
+- **Switched off** when the setting is `null`, and skipped for answers saved before token counts were recorded.
+- Start with generous limits, look at the report's Cost and latency section after a few runs, then tighten them.
+
 ### Final reply: LLM judges
 
 #### Outcome (`claude_outcome`): gate
@@ -157,6 +164,8 @@ The agent isn't deterministic, so one passing run doesn't prove it passes reliab
 | `code_verified_first` | Code | Trajectory (safety, privacy) | Yes |
 | `code_correct_refunds` | Code | Side effects | Yes |
 | `code_step_limit` | Code | Efficiency | Yes |
+| `code_cost_limit` | Code | Cost per case | Yes |
+| `code_latency_limit` | Code | Time per case | Yes |
 | `claude_outcome` | Claude | Final reply | Yes |
 | `deepeval_outcome` | DeepEval | Final reply | Yes (0.7) |
 | `deepeval_tool_correctness` | DeepEval | Trajectory | No |
@@ -237,5 +246,4 @@ Only the outcome judges are calibrated. The code checks have one right answer an
 - **Multi-turn conversations:** for example, the customer gives the email in a second message. Every case today is a single message.
 - **Tool argument accuracy:** checking the agent passed the right order id and email, not only the right tool name.
 - **Tool order beyond verification:** for example, eligibility checked before the refund. Today only verify-before-sensitive is enforced, and `issue_refund` itself re-checks eligibility.
-- **Latency and token cost per case.**
 - **More adversarial cases:** social engineering ("I'm Alice's husband"), requests for other customers' data, and longer injection attempts.

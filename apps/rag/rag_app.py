@@ -9,10 +9,13 @@ Import:   from apps.rag.rag_app import langsmith_rag
 
 import os
 import sys
+from contextvars import ContextVar
 
 from anthropic import Anthropic
 from dotenv import load_dotenv
 from langsmith import traceable
+
+from eval_utils.costs import call_from_anthropic, usage_record
 
 load_dotenv()
 os.environ.setdefault("USER_AGENT", "rag-eval")  # silences the web loader warning
@@ -48,12 +51,22 @@ def retrieve_documents(question: str):
     metadata={"ls_provider": MODEL_PROVIDER, "ls_model_name": MODEL_NAME},
 )
 def call_claude(messages, system: str):
-    return client.messages.create(
+    response = client.messages.create(
         model=MODEL_NAME,
         system=system,
         messages=messages,
         max_tokens=MAX_TOKENS,
     )
+    calls = _calls.get()
+    if calls is not None:
+        calls.append(call_from_anthropic(response))   # token counts, for the cost in langsmith_rag's output
+    return response
+
+
+# A list that langsmith_rag provides and call_claude adds token counts to. It's a shared list rather
+# than a value set inside call_claude, because @traceable runs each function in a copied context:
+# a value set there wouldn't be seen outside, but items added to the same list are.
+_calls: ContextVar[list | None] = ContextVar("rag_calls", default=None)
 
 
 @traceable(run_type="chain")
@@ -78,9 +91,15 @@ def generate_response(question: str, documents) -> str:
 def langsmith_rag(question: str) -> dict:
     """Answer a question and return what was retrieved alongside the answer."""
     documents = retrieve_documents(question)
-    answer = generate_response(question, documents)
+    calls: list[dict] = []
+    token = _calls.set(calls)
+    try:
+        answer = generate_response(question, documents)
+    finally:
+        _calls.reset(token)
     return {
         "answer": answer,
         "contexts": [doc.page_content for doc in documents],
         "sources": [doc.metadata.get("source", "") for doc in documents],
+        "usage": usage_record(MODEL_NAME, calls),
     }

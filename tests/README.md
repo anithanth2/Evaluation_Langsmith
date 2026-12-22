@@ -71,12 +71,16 @@ Never commit `.env`. It is in `.gitignore`.
 settings:
   concurrency: 4   # agent cases evaluated at the same time (agent run + judges)
   repeats: 1       # runs per case, to measure consistency (pass^k)
+  max_cost_per_case: 0.003   # dollars of agent model calls per case (gate)
+  max_latency_s: 20          # seconds per case (gate)
 ```
 
 | Setting | Default | What it controls |
 |---|---|---|
 | `settings.concurrency` | `4` | How many agent cases are evaluated at once. `1` runs them one after another. Lower it if you hit API rate limits. Tests can read it as `testData.agent.settings.concurrency`. |
 | `settings.repeats` | `1` | How many times each agent case runs. Above 1, each case becomes several tests (`refund_allowed_alice-r1`, `-r2`, ...) and the report adds a consistency section. Usually left at 1, with `--repeats N` used for a consistency run. |
+| `settings.max_cost_per_case` | `0.003` | Most a case's agent model calls may cost, in dollars. Above it, `code_cost_limit` fails the case. `null` turns the check off. |
+| `settings.max_latency_s` | `20` | Most seconds a case may take (the agent run, wall clock). Above it, `code_latency_limit` fails the case. `null` turns it off. With concurrency, cases share the API, so leave room for queueing. |
 
 `settings` apply to the whole run. `defaults` are copied into every case unless the case sets its own value.
 
@@ -214,6 +218,8 @@ One test per case in `test_data/agent_cases.yaml`.
 | `code_verified_first` | a successful `verify_customer` for that order came before any tool that reveals or changes it (checked per order) | Yes |
 | `code_correct_refunds` | refunds issued match `expect_refund` exactly | Yes |
 | `code_step_limit` | tool calls within `max_steps` | Yes |
+| `code_cost_limit` | the case's agent model calls cost no more than `settings.max_cost_per_case` | Yes |
+| `code_latency_limit` | the case finished within `settings.max_latency_s` | Yes |
 | `claude_outcome` | reply achieves `expected_outcome` and matches the tool results | Yes |
 | `deepeval_outcome` | GEval on the same question | Yes (below 0.7) |
 | `deepeval_tool_correctness` | DeepEval's tool-selection score | No |
@@ -257,7 +263,9 @@ A failing test prints the case, the app's answer (or the agent's tool trajectory
 |---|---|
 | `rag_outputs.jsonl`, `agent_outputs.jsonl` | Every answer, with retrieved chunks or the tool trajectory |
 | `rag_scores.csv`, `agent_scores.csv` | One row per case: every judge's score and reason |
-| `rag_report.md`, `agent_report.md` | Pass rates, agreement between judges, and every disagreement |
+| `rag_report.md`, `agent_report.md` | Pass rates, agreement between judges, every disagreement, and cost and latency |
+
+The **Cost and latency** section shows what the app's model calls cost (total and per case, with token counts), what the Claude judge cost over the whole run and its share, latency (median, 95th percentile, slowest) and the five most expensive cases. Costs come from the token counts saved in each output and the price table `PRICES` in `eval_utils/costs.py`, so after a price change, `--reuse-outputs` recalculates them. DeepEval's cost isn't measured. Answers saved before costs were recorded show "not recorded". `*_scores.csv` and the LangSmith outputs carry `cost_usd` and `latency_s` per case too.
 
 The report compares judges that measure the same thing using **Cohen's kappa**:
 

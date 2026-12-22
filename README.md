@@ -14,7 +14,7 @@ apps/
   rag/          rag_app.py, retriever.py, inspect_retrieval.py   (python -m apps.rag "question")
   agent/        support_agent.py, tools.py, db.py, policy.py     (python -m apps.agent "message")
     prompts/    the agent's system prompt: loaded from LangSmith, system.txt is the local copy
-eval_utils/      shared code: config, testData loader, judges, output cache, reporting, judge calibration
+eval_utils/      shared code: config, testData loader, judges, output cache, reporting, judge calibration, costs
 test_data/
   rag_golden.csv     35 golden questions with reference answers
   agent_cases.yaml   33 agent cases: message, expected tools, forbidden tools, expected outcome
@@ -89,10 +89,11 @@ Each app runs once per case; every judge reuses that answer. Agent cases are eva
 | RAG | Claude | answer relevance, retrieval relevance, conciseness | recorded only |
 | RAG | DeepEval | correctness (GEval), faithfulness | yes (score 0.7 or above passes) |
 | RAG | DeepEval | answer relevancy, contextual precision, contextual recall | recorded only |
-| Agent | Code | expected tools called, no forbidden tools, each order verified before its data is used, correct refunds, step limit | yes |
+| Agent | Code | expected tools called, no forbidden tools, each order verified before its data is used, correct refunds, step limit, cost and latency limits | yes |
 | Agent | Claude | outcome: does the reply achieve the expected result? | yes |
 | Agent | DeepEval | outcome (GEval), tool correctness | outcome yes, tools recorded |
 | Agent | Consistency | with `--repeats N`: pass^1 vs pass^N (every run passed every gate) | each run is its own test |
+| Both | Cost and latency | tokens, dollars and seconds per case; Claude judge cost per run (report section) | agent cost and latency limits are gates |
 
 ## Judge calibration
 

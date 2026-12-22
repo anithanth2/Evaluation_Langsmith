@@ -14,6 +14,9 @@ settings:
                    # Lower it if you hit API rate limits.
   repeats: 1       # runs per case, to measure consistency (pass^k). 1 = each case once.
                    # For one run: pytest tests/agent --repeats 5 --judges none
+  max_cost_per_case: 0.003   # dollars of agent model calls per case; above it the case fails (null: no limit)
+  max_latency_s: 20          # seconds per case, wall clock; above it the case fails (null: no limit).
+                             # With concurrency, cases share the API, so allow for some queueing.
 
 # Values every case gets unless the case sets its own.
 defaults:

@@ -27,6 +27,7 @@ import pytest
 
 from eval_utils.agent_judges import AGENT_CODE_CHECKS
 from eval_utils.config import DEEPEVAL_THRESHOLD
+from eval_utils.costs import cost_of
 from eval_utils.judge import Verdict
 from eval_utils.test_data import testData
 
@@ -58,6 +59,7 @@ def test_agent_case(case, agent_results, score):
         raise result  # the agent or a judge failed for this case (or Postgres is down: a skip)
     output, verdicts = result
     _log_io(case, output)
+    score.metrics("agent", case, output)        # tokens, cost and latency for the report
     for key, verdict in verdicts.items():
         score("agent", case, key, verdict)
 
@@ -81,6 +83,8 @@ def _log_io(case, output):
         t.log_outputs({"answer": output["answer"],
                        "tools": [c["name"] for c in output["tool_calls"]],
                        "refunds": [r["order_id"] for r in output["refunds_issued"]],
-                       "prompt_commit": output.get("prompt_commit")})
+                       "prompt_commit": output.get("prompt_commit"),
+                       "cost_usd": cost_of(output.get("usage")),
+                       "latency_s": output.get("latency_s")})
     except Exception:
         pass

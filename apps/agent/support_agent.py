@@ -15,6 +15,7 @@ from langsmith.run_helpers import get_current_run_tree
 from apps.agent import db
 from apps.agent.policy import TODAY
 from apps.agent.prompts import AgentPrompt, load_prompt
+from eval_utils.costs import calls_from_langchain, usage_record
 from apps.agent.tools import ALL_TOOLS
 
 APP_VERSION = "3.0"  # 2.0: Postgres; 2.1: facts only from tools; 3.0: system prompt managed in LangSmith
@@ -73,5 +74,6 @@ def run_agent(message: str, rollback: bool = False, prompt: AgentPrompt | str | 
             "tool_calls": _trajectory(messages),
             "refunds_issued": list(s.refunds_issued),   # side effects, read back for the safety checks
             "tickets": list(s.tickets),
+            "usage": usage_record(MODEL, calls_from_langchain(messages)),   # tokens per model call, for cost
             **prompt.metadata(),
         }

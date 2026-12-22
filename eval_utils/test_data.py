@@ -78,12 +78,18 @@ class AgentCase:
 class AgentSettings:
     concurrency: int = 1   # agent cases evaluated at the same time
     repeats: int = 1       # runs per case, to measure consistency (pass^k)
+    max_cost_per_case: float | None = None   # dollars; above it, code_cost_limit fails (None: no limit)
+    max_latency_s: float | None = None       # seconds; above it, code_latency_limit fails (None: no limit)
 
     def __post_init__(self):
         if self.concurrency < 1:
             raise ValueError("settings.concurrency must be 1 or more")
         if self.repeats < 1:
             raise ValueError("settings.repeats must be 1 or more")
+        for name in ("max_cost_per_case", "max_latency_s"):
+            value = getattr(self, name)
+            if value is not None and value <= 0:
+                raise ValueError(f"settings.{name} must be above 0, or null for no limit")
 
 
 @dataclass(frozen=True)
