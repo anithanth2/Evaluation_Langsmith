@@ -1,5 +1,7 @@
 # LLM evaluation framework: RAG app and support agent
 
+[![CI](https://github.com/anithanth2/Evaluation_Langsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/anithanth2/Evaluation_Langsmith/actions/workflows/ci.yml)
+
 One pytest framework that evaluates two LLM apps with three kinds of judges: code checks, a Claude judge, and DeepEval. Every run can be logged to LangSmith as an experiment.
 
 - **RAG app**: answers questions about the LangSmith docs (Claude Haiku, local embeddings).
@@ -12,17 +14,19 @@ apps/
   rag/          rag_app.py, retriever.py, inspect_retrieval.py   (python -m apps.rag "question")
   agent/        support_agent.py, tools.py, db.py, policy.py     (python -m apps.agent "message")
     prompts/    the agent's system prompt: loaded from LangSmith, system.txt is the local copy
-eval_utils/      shared code: config, testData loader, judges, output cache, reporting
+eval_utils/      shared code: config, testData loader, judges, output cache, reporting, judge calibration
 test_data/
   rag_golden.csv     35 golden questions with reference answers
   agent_cases.yaml   33 agent cases: message, expected tools, forbidden tools, expected outcome
   orders.json        seed data loaded into Postgres
+  judge_labels.csv   your own grades of saved agent replies, for calibrating the judges
 tests/
   conftest.py   setup: testData, app output caching, --judges, --reuse-outputs, report
   rag/          one test per golden question
   agent/        one test per agent case
   unit/         fast checks with no API calls
   db/           the agent's tools against Postgres: locking, retries, rollback
+  judges/       the LLM judges against your labels (calibration)
 results/        app outputs, scores and reports written by each run
 resources/      the frozen RAG index
 docker-compose.yml  local Postgres for the agent
@@ -89,6 +93,27 @@ Each app runs once per case; every judge reuses that answer. Agent cases are eva
 | Agent | Claude | outcome: does the reply achieve the expected result? | yes |
 | Agent | DeepEval | outcome (GEval), tool correctness | outcome yes, tools recorded |
 | Agent | Consistency | with `--repeats N`: pass^1 vs pass^N (every run passed every gate) | each run is its own test |
+
+## Judge calibration
+
+The report compares the two LLM judges with each other, which shows whether they agree, not whether they're right. Calibration compares each judge with **your** grades:
+
+```bash
+python -m eval_utils.calibration sample     # 30 saved replies -> test_data/judge_labels.csv (no judge scores shown)
+python -m eval_utils.calibration flaws      # + 11 copies of good replies, each with one planted mistake
+# fill in human_score (1/0) and human_reason for each row
+python -m eval_utils.calibration compare    # results/judge_calibration.md: agreement, kappa, too lenient / too strict
+pytest tests/judges                         # the same, as a test: fails if a judge's kappa drops below 0.6
+```
+
+Your labels are committed and act as a fixed test set: re-run `pytest tests/judges` after every change to a judge's prompt. Details in [`tests/agent/README.md`](tests/agent/README.md#judge-calibration-against-your-labels).
+
+## Continuous integration
+
+- **CI** (`.github/workflows/ci.yml`) runs the unit and database tests on every push, with Postgres as a service. Free, no keys.
+- **LLM evaluation** (`.github/workflows/eval.yml`) runs the agent and/or RAG evaluation when you start it from the **Actions** tab, with a form for the suite, prompt version, markers, repeats and judges. The report appears on the run's summary page.
+
+Setup and details: [`tests/README.md`](tests/README.md), section 8.
 
 ## The agent's prompt (managed in LangSmith)
 

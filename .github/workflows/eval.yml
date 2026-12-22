@@ -1,0 +1,148 @@
+# The LLM evaluation. It calls Claude, so it costs money: it only runs when started by hand,
+# from the Actions tab: Actions > LLM evaluation > Run workflow.
+# Needs the repository secrets ANTHROPIC_API_KEY and LANGSMITH_API_KEY (see tests/README.md, section 8).
+name: LLM evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Which tests to run
+        type: choice
+        options: [agent, rag, both]
+        default: agent
+      prompt:
+        description: "Agent prompt version: a LangSmith tag (prod, staging), a commit, or local"
+        type: string
+        default: prod
+      markers:
+        description: "Agent tests only: run cases with this marker, e.g. adversarial, safety, not adversarial (blank: all)"
+        type: string
+        default: ""
+      repeats:
+        description: Runs per agent case, to measure consistency (pass^k)
+        type: number
+        default: 1
+      judges:
+        description: "Judges: claude, deepeval, both, or none (code checks only)"
+        type: choice
+        options: [claude, deepeval, "claude,deepeval", none]
+        default: claude
+
+permissions:
+  contents: read
+
+concurrency:                      # one evaluation at a time; a second click waits instead of doubling the cost
+  group: llm-evaluation
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: agent
+          POSTGRES_PASSWORD: agent
+          POSTGRES_DB: support
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://agent:agent@localhost:5433/support
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
+      # Set the repository variable LANGSMITH_ENDPOINT only if your LangSmith account is on the EU instance.
+      LANGSMITH_ENDPOINT: ${{ vars.LANGSMITH_ENDPOINT || 'https://api.smith.langchain.com' }}
+      LANGSMITH_TRACING: "true"
+      # The form's values, passed as environment variables rather than pasted into the scripts.
+      SUITE: ${{ inputs.suite }}
+      PROMPT: ${{ inputs.prompt }}
+      MARKERS: ${{ inputs.markers }}
+      REPEATS: ${{ inputs.repeats }}
+      JUDGES: ${{ inputs.judges }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Check the API keys are set
+        run: |
+          missing=0
+          for key in ANTHROPIC_API_KEY LANGSMITH_API_KEY; do
+            if [ -z "${!key}" ]; then
+              echo "::error::The repository secret $key is not set. Add it under Settings > Secrets and variables > Actions."
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Load the seed data
+        run: python -m apps.agent.db reset
+
+      - name: Start with an empty results folder
+        # So a run that crashes can't show an old report (from the repository) as if it were new.
+        run: rm -rf results && mkdir results
+
+      - name: Run the evaluation
+        run: |
+          # Agent and RAG run as separate pytest calls, so markers (agent case tags) never filter out RAG.
+          status=0
+          if [ "$SUITE" = agent ] || [ "$SUITE" = both ]; then
+            args=(tests/agent --judges "$JUDGES" --prompt "$PROMPT" --repeats "$REPEATS")
+            if [ -n "$MARKERS" ]; then
+              args+=(-m "$MARKERS")
+            fi
+            echo "::group::pytest ${args[*]}"
+            pytest "${args[@]}" || status=1
+            echo "::endgroup::"
+          fi
+          if [ "$SUITE" = rag ] || [ "$SUITE" = both ]; then
+            echo "::group::pytest tests/rag --judges $JUDGES"
+            pytest tests/rag --judges "$JUDGES" || status=1
+            echo "::endgroup::"
+          fi
+          exit $status
+
+      - name: Put the reports on the run's summary page
+        if: always()
+        run: |
+          {
+            echo "# LLM evaluation"
+            echo
+            echo "| Input | Value |"
+            echo "|---|---|"
+            echo "| suite | $SUITE |"
+            echo "| prompt | $PROMPT |"
+            echo "| markers | ${MARKERS:-all} |"
+            echo "| repeats | $REPEATS |"
+            echo "| judges | $JUDGES |"
+            echo
+            for app in agent rag; do
+              report="results/${app}_report.md"
+              if [ "$SUITE" = "$app" ] || [ "$SUITE" = both ]; then
+                if [ -f "$report" ]; then cat "$report"; else echo "No $app report was written."; fi
+                echo
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results folder
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-${{ github.run_number }}
+          path: results/
+          retention-days: 30
+          if-no-files-found: ignore

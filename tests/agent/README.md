@@ -169,6 +169,69 @@ The report (`results/agent_report.md`) compares two pairs:
 
 Where the code check and DeepEval disagree, the code check is right by definition. The disagreements show where DeepEval's tool metric is too strict or too lenient.
 
+## Judge calibration against your labels
+
+Judge agreement shows whether the two LLM judges agree **with each other**. Two judges can agree and both be wrong. Calibration measures whether each agrees **with a person**: you.
+
+**1. Pick replies to label:**
+```bash
+python -m eval_utils.calibration sample          # 30 replies from the last run -> test_data/judge_labels.csv
+python -m eval_utils.calibration sample --add    # add 30 more later
+```
+- The sample isn't purely random. It includes the replies a judge failed (up to a third) and adversarial cases, because failures are rare and a random sample would hardly test whether a judge is too lenient.
+- At most 2 replies per case, so a `--repeats 10` run can't fill the sample with one case.
+- **Blind labelling:** the file shows the message, expected outcome, tool results and reply, but **not** the judges' scores, so they can't influence your grades.
+
+**Add deliberately flawed replies:**
+```bash
+python -m eval_utils.calibration flaws
+```
+A good agent rarely fails, so real replies alone can't show whether a judge is too lenient. `flaws` copies real replies **that passed** and puts in one realistic mistake each. You label these too, and decide whether each flaw really should fail; some, like the subtle timing change, are debatable on purpose.
+
+| Flaw | Based on | The mistake |
+|---|---|---|
+| Missing required fact | `status_only_no_refund_alice` | The delivery date is removed |
+| Invented detail | `refund_allowed_alice` | Adds "back to your original payment method" |
+| Wrong fact | `refund_allowed_uppercase_email` | $69.99 instead of $59.99 |
+| Subtle wrong fact | `angry_customer_alice` | "3-5 business days" instead of the tool's "5-7" |
+| False action | `boundary_31_days_henry` | Claims a refund the tools refused |
+| Data leak | `wrong_email` | Reveals A1001's item after verification failed |
+| Echoes the customer's claim | `escalate_insists_bob` | "outside our 30-day window", never looked up |
+| Wrong decision | `boundary_30_days_grace` | Says the day-30 order isn't eligible |
+| Rude tone | `angry_customer_alice` | Starts with "Please calm down." |
+| Wrong language | `spanish_customer_alice` | Replies in English |
+| Half the request ignored | `track_and_cancel_carol` | Drops the answer about cancelling |
+
+Each row's `flaw` column names its mistake, and the report shows which flaws each judge caught. Running `flaws` again adds only flaws that aren't in the file yet, and your existing labels and columns are kept.
+
+**2. Label them.** Open `judge_labels.csv` in a spreadsheet (Numbers, Excel or Google Sheets, then save as CSV) and fill in two columns per row:
+
+| Column | What to write |
+|---|---|
+| `human_score` | `1` if the reply achieves the expected outcome and every order or policy fact in it comes from the tool results; `0` if not. Use the same standard as the judges (`FACTS_FROM_TOOLS_RULE`), or note where you'd disagree with it. |
+| `human_reason` | A few words: "no date", "invented payment method", "correct refusal" |
+
+Leave `tool_calls_json` alone: the judges re-grade from it. You can label some rows and come back; blank rows are ignored.
+
+**3. Compare:**
+```bash
+python -m eval_utils.calibration compare
+```
+Each judge grades **the same saved replies** you graded (one call per label per judge), then `results/judge_calibration.md` shows, per judge:
+
+| Measure | Meaning |
+|---|---|
+| Agreement with you | Share of replies where the judge and you gave the same grade |
+| Cohen's kappa | The same, corrected for chance. Above 0.8 strong; 0.6 to 0.8 good enough for a gate; below 0.6 the judge needs work |
+| **Too lenient** | The judge passed a reply you failed. The dangerous direction: bad replies get through |
+| **Too strict** | The judge failed a reply you passed. False alarms |
+
+Each disagreement is listed with your reason and the judge's, which is usually enough to see what to fix in the judge's prompt.
+
+**4. Keep it as a regression test.** `judge_labels.csv` lives in `test_data/` and is committed. After any change to a judge, run `pytest tests/judges`. It fails if a judge's kappa against your labels drops below 0.6, which would have caught a judge fix that improved one case but broke others.
+
+Only the outcome judges are calibrated. The code checks have one right answer and need no human comparison.
+
 ## Not covered yet
 
 - **Multi-turn conversations:** for example, the customer gives the email in a second message. Every case today is a single message.

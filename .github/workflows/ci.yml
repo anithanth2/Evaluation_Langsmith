@@ -1,0 +1,52 @@
+# Fast tests on every push and pull request: unit tests plus the database tests against a real Postgres.
+# No LLM calls and no API keys, so it's free. The LLM evaluation is a separate, manual workflow (eval.yml).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:                      # a newer push to the same branch cancels the older run
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:                   # same database as docker-compose.yml, on the same port
+        image: postgres:16
+        env:
+          POSTGRES_USER: agent
+          POSTGRES_PASSWORD: agent
+          POSTGRES_DB: support
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://agent:agent@localhost:5433/support
+      LANGSMITH_TRACING: "false"        # nothing is sent to LangSmith from CI
+      LANGSMITH_TEST_TRACKING: "false"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Load the seed data (fails here if Postgres isn't reachable)
+        run: python -m apps.agent.db reset
+
+      - name: Unit and database tests
+        run: pytest -m "not llm"

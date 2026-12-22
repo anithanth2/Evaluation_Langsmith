@@ -99,9 +99,9 @@ def _available_tools() -> list[ToolCall]:
     return [ToolCall(name=t.name, description=t.description) for t in ALL_TOOLS]
 
 
-def agent_metrics(case: AgentCase, output: dict) -> dict[str, Verdict]:
+def _agent_test_case(case: AgentCase, output: dict) -> LLMTestCase:
     tool_results = [f"{c['name']}({c['args']}) -> {c.get('output', '')}" for c in output["tool_calls"]]
-    tc = LLMTestCase(
+    return LLMTestCase(
         input=case.message,
         actual_output=output["answer"],
         expected_output=case.expected_outcome,
@@ -110,6 +110,10 @@ def agent_metrics(case: AgentCase, output: dict) -> dict[str, Verdict]:
                       for c in output["tool_calls"]],
         expected_tools=[ToolCall(name=t) for t in case.expected_tools],
     )
+
+
+def agent_outcome(case: AgentCase, output: dict) -> Verdict:
+    """DeepEval's outcome judge alone (also used by judge calibration, eval_utils/calibration.py)."""
     outcome = GEval(
         name="outcome",
         criteria=AGENT_OUTCOME_CRITERIA,
@@ -118,7 +122,12 @@ def agent_metrics(case: AgentCase, output: dict) -> dict[str, Verdict]:
         model=_model(),
         async_mode=False,
     )
-    results = {"outcome": _measure(outcome, tc)}
+    return _measure(outcome, _agent_test_case(case, output))
+
+
+def agent_metrics(case: AgentCase, output: dict) -> dict[str, Verdict]:
+    tc = _agent_test_case(case, output)
+    results = {"outcome": agent_outcome(case, output)}
     # With available_tools, DeepEval also has a model judge whether the agent picked the best tools
     # from everything it could use; the score is the lower of that and the expected-tools comparison.
     results["tool_correctness"] = (

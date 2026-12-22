@@ -11,7 +11,7 @@ How to configure, run and read the evaluation tests for the RAG app and the supp
 5. [Reading the results](#5-reading-the-results)
 6. [Adding or changing test cases](#6-adding-or-changing-test-cases)
 7. [Changing judges and pass rules](#7-changing-judges-and-pass-rules)
-8. [Running in CI](#8-running-in-ci)
+8. [Running in CI (GitHub Actions)](#8-running-in-ci-github-actions)
 9. [Troubleshooting](#9-troubleshooting)
 
 ## 1. Before the first run
@@ -93,6 +93,7 @@ The apps have their own settings: `MODEL` and `TOP_K` at the top of `apps/rag/ra
 | `rag` | RAG app tests |
 | `agent` | Support agent tests |
 | `db` | Needs the local Postgres; skipped automatically if it isn't running |
+| `judges` | Checks the LLM judges against your labels in `test_data/judge_labels.csv`; skipped until you've labelled some |
 
 Each agent case's **category** and **tags** (from `agent_cases.yaml`) are markers too. `conftest.py` registers them automatically, so a new tag in the YAML is all it takes:
 
@@ -233,6 +234,17 @@ One test per case in `test_data/agent_cases.yaml`.
 
 Run the fast and database tests after every change to test data or code.
 
+### Judge calibration (`tests/judges/`, calls Claude)
+
+`test_judge_calibration.py` re-grades the replies **you** labelled in `test_data/judge_labels.csv` with each outcome judge, and fails if a judge's Cohen's kappa against your grades falls below 0.6. It's skipped until the file exists and has some `human_score` values. Run it after changing a judge's prompt:
+
+```bash
+pytest tests/judges                  # both judges; one judge call per label per judge
+pytest tests/judges --judges claude
+```
+
+How to create and fill in the labels: [`tests/agent/README.md`](agent/README.md#judge-calibration-against-your-labels).
+
 ## 5. Reading the results
 
 ### In the terminal
@@ -325,65 +337,65 @@ Mark tests that call Claude with `@pytest.mark.llm`, so `pytest -m "not llm"` st
 | Which judges the report compares | `AGREEMENT_PAIRS` in `eval_utils/reporting.py` |
 | What runs for each agent case | `evaluate_agent_case` in `eval_utils/agent_eval.py` (used by the parallel setup) |
 
-After changing a judge, re-score without calling the apps:
+After changing a judge, re-score without calling the apps, and check it still agrees with your labels:
 
 ```bash
 pytest tests/rag --reuse-outputs
+pytest tests/agent --reuse-outputs
+pytest tests/judges
 ```
 
-## 8. Running in CI
+## 8. Running in CI (GitHub Actions)
 
-A sensible split is: fast tests on every push, LLM tests on a schedule or on demand, since they cost money. Example GitHub Actions workflow (`.github/workflows/eval.yml`):
+Two workflows live in `.github/workflows/`:
 
-```yaml
-name: eval
-on:
-  push:
-  workflow_dispatch:            # run by hand from the Actions tab
-  schedule:
-    - cron: "0 9 * * 1"         # Mondays 09:00 UTC
+| Workflow | When it runs | What it runs | Cost |
+|---|---|---|---|
+| **CI** (`ci.yml`) | Every push and pull request | `pytest -m "not llm"`: unit tests, plus the database tests against a real Postgres | Free: no LLM calls, no keys |
+| **LLM evaluation** (`eval.yml`) | Only when you start it by hand | The agent and/or RAG evaluation, with the options you choose | Claude API calls |
 
-jobs:
-  fast:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env: { POSTGRES_USER: agent, POSTGRES_PASSWORD: agent, POSTGRES_DB: support }
-        ports: ["5433:5432"]
-        options: --health-cmd pg_isready --health-interval 2s --health-retries 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install -r requirements.txt
-      - run: pytest -m "not llm"
+### CI: every push
 
-  llm:
-    if: github.event_name != 'push'
-    needs: fast
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16
-        env: { POSTGRES_USER: agent, POSTGRES_PASSWORD: agent, POSTGRES_DB: support }
-        ports: ["5433:5432"]
-        options: --health-cmd pg_isready --health-interval 2s --health-retries 15
-    env:
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      LANGSMITH_API_KEY: ${{ secrets.LANGSMITH_API_KEY }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
-      - run: pip install -r requirements.txt
-      - run: pytest tests/agent tests/rag --judges claude
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: eval-results, path: results/ }
-```
+GitHub starts a Postgres 16 container (the same user, database and port as `docker-compose.yml`), installs `requirements.txt`, loads the seed data, then runs the fast tests. LangSmith tracking is switched off, so it needs no secrets. A red ✗ on a commit means a loader, check, tool, policy rule or database test broke. The badge at the top of the main README shows the latest result.
 
-Add the two keys under the repo's **Settings → Secrets and variables → Actions**. The `services` block starts a Postgres for each job, and the tests reset it to the seed data themselves.
+### LLM evaluation: started by hand
+
+1. On GitHub, open **Actions → LLM evaluation → Run workflow**.
+2. Fill in the form:
+
+| Input | Default | Meaning |
+|---|---|---|
+| `suite` | `agent` | `agent`, `rag` or `both` |
+| `prompt` | `prod` | Agent prompt version from LangSmith: a tag (`staging`), a commit, or `local` |
+| `markers` | blank (all) | Agent tests only: `adversarial`, `safety`, `not adversarial`, ... RAG questions are never filtered. |
+| `repeats` | `1` | Runs per agent case, for consistency (pass^k) |
+| `judges` | `claude` | `claude`, `deepeval`, `claude,deepeval`, or `none` (code checks only) |
+
+3. Click **Run workflow**. When it finishes:
+   - The run's **summary page** shows your inputs and the full report(s): pass rates, judge agreement, consistency and disagreements.
+   - **Artifacts** at the bottom of the run page has the whole `results/` folder (outputs, scores and reports), kept for 30 days.
+   - **LangSmith** has the experiment, as with a local run.
+   - The run **fails** (red ✗) if any agent or RAG gate failed.
+
+Only one evaluation runs at a time: a second click waits for the first to finish rather than running in parallel. A run stops after 60 minutes.
+
+**Typical uses:**
+
+- **Prompt release check:** tag a new prompt commit `staging` in LangSmith, then run with `prompt: staging`. Promote to `prod` only if it passes.
+- **Consistency check:** `markers: adversarial`, `repeats: 3`.
+- **Cheap smoke test:** `judges: none`.
+
+### Secrets (one-time setup)
+
+In the GitHub repository, open **Settings → Secrets and variables → Actions**:
+
+| Name | Kind | Value |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | Secret | Your Anthropic API key |
+| `LANGSMITH_API_KEY` | Secret | Your LangSmith API key |
+| `LANGSMITH_ENDPOINT` | Variable (optional) | Only if your LangSmith account is on the EU instance: `https://eu.api.smith.langchain.com` |
+
+The LLM evaluation stops at its first step with a clear error if a secret is missing. Secrets stay encrypted in GitHub and are hidden in logs. Never put keys in the workflow files, and keep `.env` out of git.
 
 ## 9. Troubleshooting
 
